@@ -119,7 +119,7 @@ function MediaPanel({
 
       {/* Tab 1: MEDIA POOL */}
       {activeTab === 'media' && (
-        <div className="flex-1 flex flex-col p-3 overflow-hidden">
+        <div className="studio-media-tab flex-1 flex flex-col p-3 overflow-hidden">
           <button
             onClick={onImportFiles}
             className="w-full py-2.5 px-3 bg-[#202028] hover:bg-[#282833] border border-dashed border-[#3c3c4a] hover:border-cyan-500 rounded-xl flex items-center justify-center space-x-2 text-xs font-medium text-gray-200 hover:text-cyan-400 transition-all shadow-sm group mb-3"
@@ -165,7 +165,7 @@ function MediaPanel({
 
           <div className="flex-1 overflow-y-auto pr-1 space-y-2">
             {filteredMedia.length === 0 ? (
-              <div className="h-48 flex flex-col items-center justify-center text-center p-4 text-gray-500">
+              <div className="col-span-full h-48 flex flex-col items-center justify-center text-center p-4 text-gray-500">
                 <FolderPlus className="w-10 h-10 mb-2 opacity-40 text-cyan-400" />
                 <p className="text-xs">No hay archivos en la biblioteca</p>
                 <p className="text-[10px] text-gray-600 mt-1">Haz clic en Importar para añadir contenido multimedia</p>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Sparkles, X, Check, Loader2, AlertCircle, FileAudio } from 'lucide-react';
 
 export default function AutoSubtitleModal({
@@ -13,6 +13,13 @@ export default function AutoSubtitleModal({
   const [isProcessing, setIsProcessing] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [statusText, setStatusText] = useState('');
+
+  useEffect(() => {
+    if (isOpen) {
+      setErrorMsg('');
+      setStatusText('');
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 

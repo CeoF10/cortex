@@ -2,14 +2,28 @@
 """
 Módulo de Transcripción y Generación Automática de Subtítulos
 Utiliza faster-whisper con decodificación de audio directa de 16kHz para máxima compatibilidad y velocidad.
+Compatible con Linux, Windows y macOS.
 """
 import sys
 import os
 import json
 import wave
 import argparse
+import tempfile
 import subprocess
 import numpy as np
+
+ALLOWED_MODELS = {
+    "tiny", "base", "small", "medium",
+    "large-v3", "large-v3-turbo", "distil-large-v3"
+}
+
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
 
 def extract_audio_to_16k_wav(input_media_path, temp_wav_path):
     """Extrae audio a 16kHz mono WAV de 16 bits usando ffmpeg."""
@@ -18,16 +32,26 @@ def extract_audio_to_16k_wav(input_media_path, temp_wav_path):
         "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
         temp_wav_path
     ]
-    res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    kwargs = {
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if create_no_window:
+        kwargs["creationflags"] = create_no_window
+
+    res = subprocess.run(cmd, **kwargs)
     return res.returncode == 0
+
 
 def load_wav_as_float32(wav_path):
     """Lee un archivo WAV estándar y lo convierte en array numpy float32 normalizado (-1.0 a 1.0)."""
-    with wave.open(wav_path, 'rb') as wf:
+    with wave.open(wav_path, "rb") as wf:
         n_frames = wf.getnframes()
         raw_bytes = wf.readframes(n_frames)
         audio = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
         return audio
+
 
 def group_words_to_short_chunks(all_words, max_words=4):
     """
@@ -40,16 +64,10 @@ def group_words_to_short_chunks(all_words, max_words=4):
         cur.append(w)
         w_text = w["word"].strip()
 
-        # Condición 1: Límite máximo de palabras (4 palabras)
         is_max = len(cur) >= max_words
-
-        # Condición 2: Fin de frase o cláusula fuerte (. ? ! …)
         is_punct = any(w_text.endswith(p) for p in [".", "?", "!", "...", "…"])
-
-        # Condición 3: Coma o pausa media (, ; :) con al menos 2 palabras
         is_comma = any(w_text.endswith(p) for p in [",", ";", ":"]) and len(cur) >= 2
 
-        # Condición 4: Pausa de silencio entre palabras (> 350ms) con al menos 2 palabras
         has_pause = False
         if i + 1 < len(all_words):
             pause = all_words[i + 1]["start"] - w["end"]
@@ -64,23 +82,28 @@ def group_words_to_short_chunks(all_words, max_words=4):
         chunks.append(cur)
     return chunks
 
+
 def transcribe_with_faster_whisper(audio_array, model_size="base", language="es"):
     from faster_whisper import WhisperModel
     import ctranslate2
 
     # Aceleración por Hardware GPU NVIDIA (CUDA) con fallback automático a CPU
-    use_cuda = ctranslate2.get_cuda_device_count() > 0
+    try:
+        use_cuda = ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        use_cuda = False
+
     device = "cuda" if use_cuda else "cpu"
     compute_type = "float16" if use_cuda else "int8"
 
     try:
         model = WhisperModel(model_size, device=device, compute_type=compute_type)
-    except Exception as e:
+    except Exception:
         model = WhisperModel(model_size, device="cpu", compute_type="int8")
 
     lang_param = None if language in ["auto", ""] else language
-    segments, info = model.transcribe(audio_array, language=lang_param, beam_size=5, word_timestamps=True)
-    
+    segments, _info = model.transcribe(audio_array, language=lang_param, beam_size=5, word_timestamps=True)
+
     all_extracted_words = []
 
     for segment in segments:
@@ -89,7 +112,7 @@ def transcribe_with_faster_whisper(audio_array, model_size="base", language="es"
             continue
 
         seg_words = []
-        if hasattr(segment, 'words') and segment.words:
+        if hasattr(segment, "words") and segment.words:
             for w in segment.words:
                 cleaned = w.word.strip()
                 if cleaned:
@@ -99,7 +122,6 @@ def transcribe_with_faster_whisper(audio_array, model_size="base", language="es"
                         "end": round(w.end, 2)
                     })
 
-        # Si el modelo no generó palabras individuales para este segmento, estimarlas
         if not seg_words:
             tokens = text.split()
             if tokens:
@@ -116,7 +138,6 @@ def transcribe_with_faster_whisper(audio_array, model_size="base", language="es"
 
         all_extracted_words.extend(seg_words)
 
-    # Agrupar en bloques cortos de 3-4 palabras estilo Alex Hormozi / TikTok
     word_chunks = group_words_to_short_chunks(all_extracted_words, max_words=4)
 
     results = []
@@ -139,6 +160,7 @@ def transcribe_with_faster_whisper(audio_array, model_size="base", language="es"
 
     return results
 
+
 def main():
     parser = argparse.ArgumentParser(description="Auto-subtitle generator for Cortex")
     parser.add_argument("--input", required=True, help="Path to video or audio file")
@@ -147,44 +169,58 @@ def main():
     args = parser.parse_args()
 
     input_path = os.path.abspath(args.input)
-    if not os.path.exists(input_path):
-        print(json.dumps({"status": "error", "message": f"Archivo no encontrado: {input_path}"}))
+    if not os.path.isfile(input_path):
+        print(json.dumps({"status": "error", "message": f"Archivo no encontrado: {input_path}"}, ensure_ascii=False))
         sys.exit(1)
 
-    temp_audio = f"/tmp/cortex_audio_{os.getpid()}.wav"
+    model_size = args.model if args.model in ALLOWED_MODELS else "base"
+
+    # Archivo temporal seguro (CWE-377) y multiplataforma (Windows + Linux)
+    fd, temp_audio = tempfile.mkstemp(prefix="cortex_audio_", suffix=".wav")
+    os.close(fd)
+
     try:
-        # Extraer a 16kHz WAV
-        if not extract_audio_to_16k_wav(input_path, temp_audio):
-            print(json.dumps({"status": "error", "message": "No se pudo extraer la pista de audio con ffmpeg"}))
+        try:
+            ok = extract_audio_to_16k_wav(input_path, temp_audio)
+        except FileNotFoundError:
+            print(json.dumps({
+                "status": "error",
+                "code": "FFMPEG_MISSING",
+                "message": "FFmpeg no está instalado o no se encuentra en el PATH."
+            }, ensure_ascii=False))
             sys.exit(1)
 
-        # Cargar numpy array directamente para evitar problemas con PyAV
+        if not ok:
+            print(json.dumps({"status": "error", "message": "No se pudo extraer la pista de audio con ffmpeg"}, ensure_ascii=False))
+            sys.exit(1)
+
         audio_data = load_wav_as_float32(temp_audio)
 
         try:
-            segments = transcribe_with_faster_whisper(audio_data, args.model, args.language)
+            segments = transcribe_with_faster_whisper(audio_data, model_size, args.language)
         except ImportError:
             print(json.dumps({
                 "status": "error",
                 "code": "DEPENDENCY_MISSING",
-                "message": "faster-whisper no está instalado."
-            }))
+                "message": "faster-whisper no está instalado. Ejecuta el instalador con soporte de subtítulos IA."
+            }, ensure_ascii=False))
             sys.exit(0)
 
         print(json.dumps({
             "status": "success",
             "engine": "faster-whisper",
             "segments": segments
-        }))
+        }, ensure_ascii=False))
 
     except Exception as e:
-        print(json.dumps({"status": "error", "message": str(e)}))
+        print(json.dumps({"status": "error", "message": str(e)}, ensure_ascii=False))
     finally:
         if os.path.exists(temp_audio):
             try:
                 os.remove(temp_audio)
             except Exception:
                 pass
+
 
 if __name__ == "__main__":
     main()

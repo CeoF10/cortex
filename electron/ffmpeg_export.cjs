@@ -1,35 +1,51 @@
-const { spawn, execSync, execFileSync } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
+
+const ALLOWED_MEDIA_EXTS = new Set([
+  'mp4', 'mov', 'webm', 'mkv', 'avi',
+  'png', 'jpg', 'jpeg', 'webp', 'gif',
+  'mp3', 'wav', 'aac', 'm4a', 'ogg', 'flac'
+]);
+
+const MAX_TRACKS = 50;
+const MAX_CLIPS_PER_TRACK = 2000;
+const MAX_AUDIO_CACHE = 200;
+
+function clampByte(n) {
+  const v = Math.round(Number(n) || 0);
+  return Math.max(0, Math.min(255, v));
+}
 
 /**
  * Convierte color HEX (#RRGGBB o #RGB) o RGBA a formato ASS (&HAABBGGRR&)
  */
 function colorToAss(color, defaultAlpha = 0) {
-  if (!color || color === 'transparent') return '&H00FFFFFF&';
-  
-  if (color.startsWith('rgba')) {
-    const m = color.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/);
+  if (!color || typeof color !== 'string' || color === 'transparent') return '&H00FFFFFF&';
+
+  if (color.startsWith('rgb')) {
+    const m = color.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([\d.]+))?\s*\)$/);
     if (m) {
-      const r = parseInt(m[1]).toString(16).padStart(2, '0');
-      const g = parseInt(m[2]).toString(16).padStart(2, '0');
-      const b = parseInt(m[3]).toString(16).padStart(2, '0');
-      const opacity = m[4] !== undefined ? parseFloat(m[4]) : 1;
-      const alphaVal = Math.round((1 - opacity) * 255).toString(16).padStart(2, '0');
+      const r = clampByte(m[1]).toString(16).padStart(2, '0');
+      const g = clampByte(m[2]).toString(16).padStart(2, '0');
+      const b = clampByte(m[3]).toString(16).padStart(2, '0');
+      const opacity = m[4] !== undefined ? Math.max(0, Math.min(1, parseFloat(m[4]) || 0)) : 1;
+      const alphaVal = clampByte((1 - opacity) * 255).toString(16).padStart(2, '0');
       return `&H${alphaVal}${b}${g}${r}&`.toUpperCase();
     }
   }
 
   let clean = color.replace('#', '').trim();
-  if (clean.length === 3) {
+  if (/^[0-9a-f]{3}$/i.test(clean)) {
     clean = clean.split('').map((c) => c + c).join('');
   }
-  if (clean.length === 6) {
+  if (/^[0-9a-f]{6}$/i.test(clean)) {
     const r = clean.substring(0, 2);
     const g = clean.substring(2, 4);
     const b = clean.substring(4, 6);
-    const a = defaultAlpha.toString(16).padStart(2, '0');
+    const a = clampByte(defaultAlpha).toString(16).padStart(2, '0');
     return `&H${a}${b}${g}${r}&`.toUpperCase();
   }
 
@@ -37,12 +53,44 @@ function colorToAss(color, defaultAlpha = 0) {
 }
 
 /**
- * Limpia el nombre de la tipografía para libass
+ * Limpia el nombre de la tipografía para libass evitando inyección de saltos de línea o comas
  */
 function cleanFontName(fontFamily) {
-  if (!fontFamily) return 'Montserrat';
-  const first = fontFamily.split(',')[0].replace(/['"]/g, '').trim();
-  return first || 'Montserrat';
+  if (!fontFamily || typeof fontFamily !== 'string') return 'Montserrat';
+  const first = fontFamily.split(/[,\r\n]/)[0].replace(/[^a-zA-Z0-9 _-]/g, '').trim();
+  return first.slice(0, 64) || 'Montserrat';
+}
+
+/**
+ * Escapa una ruta de archivo para su uso seguro dentro del filtro `ass=` de FFmpeg (Windows y Linux)
+ */
+function escapeFfmpegFilterPath(filePath) {
+  return String(filePath)
+    .replace(/\\/g, '/')
+    .replace(/:/g, '\\:')
+    .replace(/'/g, "\\\\'")
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]')
+    .replace(/,/g, '\\,')
+    .replace(/;/g, '\\;');
+}
+
+/**
+ * Valida que una ruta de clip multimedia sea absoluta, sin bytes nulos y con extensión permitida
+ */
+function isSafeMediaPath(filePath) {
+  if (typeof filePath !== 'string' || !filePath || filePath.includes('\0')) return false;
+  if (!path.isAbsolute(filePath)) return false;
+  if (/^\\\\[.?]\\/.test(filePath)) return false;
+  const ext = path.extname(filePath).toLowerCase().replace(/^\./, '');
+  if (!ALLOWED_MEDIA_EXTS.has(ext)) return false;
+  try {
+    const realPath = fs.realpathSync(filePath);
+    const realExt = path.extname(realPath).toLowerCase().replace(/^\./, '');
+    return ALLOWED_MEDIA_EXTS.has(realExt) && fs.statSync(realPath).isFile();
+  } catch (e) {
+    return false;
+  }
 }
 
 /**
@@ -50,16 +98,19 @@ function cleanFontName(fontFamily) {
  */
 const audioStreamCache = new Map();
 function hasAudioStream(filePath) {
-  if (!filePath || !fs.existsSync(filePath)) return false;
+  if (!isSafeMediaPath(filePath)) return false;
   if (audioStreamCache.has(filePath)) return audioStreamCache.get(filePath);
 
   try {
     const out = execFileSync(
       'ffprobe',
       ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_type', '-of', 'default=nw=1:nk=1', filePath],
-      { encoding: 'utf8', timeout: 3000 }
+      { encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
     );
     const hasAudio = out.trim() === 'audio';
+    if (audioStreamCache.size >= MAX_AUDIO_CACHE) {
+      audioStreamCache.delete(audioStreamCache.keys().next().value);
+    }
     audioStreamCache.set(filePath, hasAudio);
     return hasAudio;
   } catch (e) {
@@ -69,20 +120,28 @@ function hasAudioStream(filePath) {
 }
 
 /**
- * Detecta aceleración por GPU (NVIDIA NVENC RTX 3060) con fallback automático a CPU
+ * Detecta aceleración por GPU (NVIDIA NVENC) sin invocar shell (compatible con Windows y Linux)
  */
 let cachedEncoderInfo = null;
 function detectGpuEncoder() {
   if (cachedEncoderInfo) return cachedEncoderInfo;
   try {
-    const out = execSync('ffmpeg -encoders 2>/dev/null', { encoding: 'utf8' });
+    const out = execFileSync('ffmpeg', ['-hide_banner', '-encoders'], {
+      encoding: 'utf8',
+      timeout: 5000,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
     if (out.includes('h264_nvenc')) {
-      // Probar si el encoder NVENC responde correctamente en el hardware actual
-      execSync('ffmpeg -y -f lavfi -i color=c=black:s=256x256:d=0.04 -c:v h264_nvenc -f null - 2>/dev/null');
+      execFileSync(
+        'ffmpeg',
+        ['-y', '-f', 'lavfi', '-i', 'color=c=black:s=256x256:d=0.04', '-c:v', 'h264_nvenc', '-f', 'null', '-'],
+        { timeout: 5000, windowsHide: true, stdio: 'ignore' }
+      );
       cachedEncoderInfo = {
         encoder: 'h264_nvenc',
         isGpu: true,
-        name: 'NVIDIA NVENC (GeForce RTX 3060)',
+        name: 'NVIDIA NVENC (GPU Hardware)',
         args: [
           '-c:v', 'h264_nvenc',
           '-preset', 'p5',
@@ -135,7 +194,6 @@ function buildVisualOverlayConfig(clip, width, height) {
   const animIn = clip.animIn || 'none';
   const animOut = clip.animOut || 'none';
 
-  // 1. Filtros de transparencia y desvanecimiento (Fade)
   const filters = [];
   const needsAlpha = (clip.opacity !== undefined && clip.opacity < 1) ||
     ['fade', 'zoom_in', 'zoom_out', 'bounce', 'flash'].includes(animIn) ||
@@ -156,7 +214,6 @@ function buildVisualOverlayConfig(clip, width, height) {
     }
   }
 
-  // 2. Expresiones cinemáticas de posición (X, Y) con curvas de desaceleración cúbica (ease-out cubic)
   let xExpr = `(W-w)/2+(${posX}*${width}/100)`;
   let yExpr = `(H-h)/2+(${posY}*${height}/100)`;
 
@@ -200,14 +257,21 @@ function buildVisualOverlayConfig(clip, width, height) {
 }
 
 /**
- * Sanitiza texto para evitar inyecciones o conflictos con etiquetas de control ASS ({ y })
+ * Sanitiza texto para evitar inyecciones de etiquetas ASS ({, }, \, saltos de línea no deseados)
  */
-function sanitizeAssText(str) {
-  return String(str || '').replace(/\{/g, '(').replace(/\}/g, ')');
+function sanitizeAssText(str, allowNewlines = false) {
+  let clean = String(str || '')
+    .replace(/\\/g, '/')
+    .replace(/\{/g, '(')
+    .replace(/\}/g, ')');
+  if (allowNewlines) {
+    clean = clean.replace(/\r?\n/g, '\\N');
+  } else {
+    clean = clean.replace(/[\r\n]+/g, ' ');
+  }
+  return clean;
 }
 
-// Campos numéricos que acaban dentro del filtergraph de FFmpeg: se fuerzan a número para que
-// un proyecto corrupto o manipulado no pueda inyectar filtros (p. ej. movie= para leer archivos).
 const NUMERIC_CLIP_FIELDS = [
   'start', 'duration', 'offset', 'scale', 'posX', 'posY', 'opacity', 'volume', 'speed',
   'fadeIn', 'fadeOut', 'animInDuration', 'animOutDuration', 'positionY', 'fontSize', 'strokeWidth',
@@ -233,7 +297,8 @@ function sanitizeClip(clip) {
   out.duration = Math.max(0.05, out.duration || 0.05);
   out.offset = Math.max(0, out.offset || 0);
   if (out.scale !== undefined) out.scale = Math.max(0.01, Math.min(20, out.scale));
-  if (out.speed !== undefined) out.speed = Math.max(0.5, Math.min(2, out.speed)); // rango de atempo
+  if (out.speed !== undefined) out.speed = Math.max(0.5, Math.min(2, out.speed));
+  if (out.volume !== undefined) out.volume = Math.max(0, Math.min(5, out.volume));
   out.animIn = SAFE_ANIM_IDS.has(out.animIn) ? out.animIn : 'none';
   out.animOut = SAFE_ANIM_IDS.has(out.animOut) ? out.animOut : 'none';
   if (out.transition) {
@@ -242,8 +307,7 @@ function sanitizeClip(clip) {
       duration: toFiniteNumber(out.transition.duration)
     };
   }
-  out.path = typeof out.path === 'string' ? out.path : undefined;
-  if (out.path && !path.isAbsolute(out.path)) out.path = undefined;
+  out.path = typeof out.path === 'string' && isSafeMediaPath(out.path) ? out.path : undefined;
   return out;
 }
 
@@ -253,19 +317,24 @@ function sanitizeClip(clip) {
  */
 function exportProjectNatively(options, onProgress, onFinish, onError, effects) {
   const outputPath = options.outputPath;
-  // Dimensiones pares (requisito de yuv420p) y valores acotados
   const even = (v, d) => Math.max(16, Math.min(8192, Math.round((toFiniteNumber(v) || d) / 2) * 2));
   const width = even(options.width, 1920);
   const height = even(options.height, 1080);
   const fps = Math.max(1, Math.min(120, Math.round(toFiniteNumber(options.fps) || 30)));
   const totalDuration = toFiniteNumber(options.totalDuration) || 10;
-  const tracks = (Array.isArray(options.tracks) ? options.tracks : []).map((t) => ({
+  const tracks = (Array.isArray(options.tracks) ? options.tracks.slice(0, MAX_TRACKS) : []).map((t) => ({
     ...t,
-    clips: (Array.isArray(t?.clips) ? t.clips : []).map(sanitizeClip)
+    clips: (Array.isArray(t?.clips) ? t.clips.slice(0, MAX_CLIPS_PER_TRACK) : []).map(sanitizeClip)
   }));
 
-  const safeTotalDuration = Math.max(0.1, Number(totalDuration) || 10);
-  const tempAssFile = path.join(os.tmpdir(), `cortex_subs_${Date.now()}_${Math.random().toString(36).substring(7)}.ass`);
+  const safeTotalDuration = Math.max(0.1, Math.min(43200, Number(totalDuration) || 10));
+  const tempAssFile = path.join(os.tmpdir(), `cortex_subs_${crypto.randomBytes(8).toString('hex')}.ass`);
+
+  const cleanupTemp = () => {
+    try {
+      if (fs.existsSync(tempAssFile)) fs.unlinkSync(tempAssFile);
+    } catch (e) {}
+  };
 
   try {
     const scaleFactor = height / 1080;
@@ -281,21 +350,20 @@ function exportProjectNatively(options, onProgress, onFinish, onError, effects) 
       const isTrackHidden = !!track.hidden;
 
       (track.clips || []).forEach((clip) => {
-        if (clip.type === 'video' && clip.path && fs.existsSync(clip.path)) {
+        if (clip.type === 'video' && clip.path) {
           if (!isTrackHidden) {
             visualVideoClips.push({ ...clip, trackMuted: isTrackMuted, trackIndex: tIdx });
           }
-          // El audio del video se incluye SOLO SI la pista no está silenciada, el clip no está silenciado y tiene volumen > 0
           if (!isTrackMuted && !clip.muted && (clip.volume === undefined || clip.volume > 0.005)) {
             if (hasAudioStream(clip.path)) {
               eligibleAudioClips.push({ ...clip, isVideoAudio: true });
             }
           }
-        } else if (clip.type === 'image' && clip.path && fs.existsSync(clip.path)) {
+        } else if (clip.type === 'image' && clip.path) {
           if (!isTrackHidden) {
             visualImageClips.push({ ...clip, trackMuted: isTrackMuted, trackIndex: tIdx });
           }
-        } else if (clip.type === 'audio' && clip.path && fs.existsSync(clip.path)) {
+        } else if (clip.type === 'audio' && clip.path) {
           if (!isTrackMuted && !clip.muted && (clip.volume === undefined || clip.volume > 0.005)) {
             eligibleAudioClips.push({ ...clip, isVideoAudio: false });
           }
@@ -318,26 +386,24 @@ function exportProjectNatively(options, onProgress, onFinish, onError, effects) 
       textClips.forEach((t, idx) => {
         const styleName = `SubStyle_${idx}`;
         const fontName = cleanFontName(t.fontFamily);
-        const fontSize = Math.round((t.fontSize || 42) * scaleFactor);
+        const fontSize = Math.max(8, Math.min(300, Math.round((t.fontSize || 42) * scaleFactor)));
         const baseColor = colorToAss(t.color || '#FFFFFF');
         const strokeColor = colorToAss(t.strokeColor || '#000000');
-        const strokeW = Math.max(0, (t.strokeWidth !== undefined ? t.strokeWidth : 4) * scaleFactor);
+        const strokeW = Math.max(0, Math.min(40, (t.strokeWidth !== undefined ? t.strokeWidth : 4) * scaleFactor));
         const hasBox = t.bgColor && t.bgColor !== 'transparent';
         const backColor = hasBox ? colorToAss(t.bgColor, 64) : '&H80000000';
         const borderStyle = hasBox ? 3 : 1;
         const outlineVal = hasBox ? Math.round(12 * scaleFactor) : strokeW;
         const shadowVal = hasBox ? 0 : Math.round(1.5 * scaleFactor);
 
-        // Alignment 5 (Center-Center), Margins = 0,0,0 para cálculo absoluto idéntico al Canvas
         stylesSection += `Style: ${styleName},${fontName},${fontSize},${baseColor},&H000000FF,${strokeColor},${backColor},-1,0,0,0,100,100,0,0,${borderStyle},${outlineVal},${shadowVal},5,0,0,0,1\n`;
 
         const posX = Math.round(width / 2);
         const posY = Math.round(height * ((t.positionY !== undefined ? t.positionY : 87) / 100));
 
-        // Procesar palabras para Karaoke
         const rawWords = (t.words && Array.isArray(t.words) && t.words.length > 0)
-          ? t.words.map((w) => sanitizeAssText(typeof w === 'object' ? w.word : String(w)))
-          : sanitizeAssText(t.text || '').trim().split(/\s+/).filter(Boolean);
+          ? t.words.map((w) => sanitizeAssText(typeof w === 'object' ? w.word : String(w), false))
+          : sanitizeAssText(t.text || '', false).trim().split(/\s+/).filter(Boolean);
 
         const words = t.uppercase ? rawWords.map((w) => w.toUpperCase()) : rawWords;
         const isKaraoke = (t.isSubtitle || t.karaoke) && words.length > 0;
@@ -370,7 +436,6 @@ function exportProjectNatively(options, onProgress, onFinish, onError, effects) 
             const wordDur = Math.max(0.05, wEnd - wStart);
             let posAndAnimTag = `{\\an5\\pos(${posX},${posY})}`;
 
-            // Animación de entrada en la primera palabra del clip
             if (i === 0 && animIn !== 'none') {
               const inMs = Math.round(Math.min(wordDur, inDur) * 1000);
               switch (animIn) {
@@ -407,7 +472,6 @@ function exportProjectNatively(options, onProgress, onFinish, onError, effects) 
                   break;
               }
             } else if (i === words.length - 1 && animOut !== 'none') {
-              // Animación de salida en la última palabra del clip
               const outMs = Math.round(Math.min(wordDur, outDur) * 1000);
               const startOutMs = Math.max(0, Math.round((wordDur - Math.min(wordDur, outDur)) * 1000));
               switch (animOut) {
@@ -438,7 +502,6 @@ function exportProjectNatively(options, onProgress, onFinish, onError, effects) 
               }
             }
 
-            // Palabra activa iluminada con resplandor glow (\blur4) sin alteración de escala para estabilidad perfecta
             const formattedWords = words.map((w, wIdx) => {
               if (wIdx === i) {
                 return `{\\c${activeColor}\\blur4}${w}{\\c${baseColor}\\blur0}`;
@@ -450,8 +513,6 @@ function exportProjectNatively(options, onProgress, onFinish, onError, effects) 
             eventsSection += `Dialogue: 0,${formatAssTime(wStart)},${formatAssTime(wEnd)},${styleName},,0,0,0,,${lineContent}\n`;
           }
         } else {
-          // Texto estático o titular estándar
-          const durMs = Math.round(t.duration * 1000);
           const inMs = Math.round(inDur * 1000);
           const outMs = Math.round(outDur * 1000);
           let tag = '';
@@ -480,7 +541,7 @@ function exportProjectNatively(options, onProgress, onFinish, onError, effects) 
             tag = `{\\an5\\pos(${posX},${posY})}`;
           }
 
-          const cleanText = sanitizeAssText(t.text || '').replace(/\r?\n/g, '\\N');
+          const cleanText = sanitizeAssText(t.text || '', true);
           eventsSection += `Dialogue: 0,${formatAssTime(t.start)},${formatAssTime(t.start + t.duration)},${styleName},,0,0,0,,${tag}${cleanText}\n`;
         }
       });
@@ -500,7 +561,7 @@ ${stylesSection}
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 ${eventsSection}`;
 
-      fs.writeFileSync(tempAssFile, assContent, 'utf8');
+      fs.writeFileSync(tempAssFile, assContent, { encoding: 'utf8', mode: 0o600 });
       hasSubtitles = true;
     }
 
@@ -508,16 +569,13 @@ ${eventsSection}`;
     const inputs = [];
     const filterParts = [];
 
-    // Input 0: Fondo base negro del tamaño, FPS y duración exactos
     inputs.push('-f', 'lavfi', '-i', `color=c=black:s=${width}x${height}:r=${fps}:d=${safeTotalDuration}`);
     let currentVideoOut = '0:v';
 
     let inputIndex = 1;
-    const clipInputMap = new Map(); // Mapeo de clip.id -> inputIndex para reutilizar inputs
-
+    const clipInputMap = new Map();
     const audioInputEntries = [];
 
-    // Videos e imágenes (-loop 1 para que la imagen dure lo que haga falta)
     visualVideoClips.forEach((v) => {
       inputs.push('-i', v.path);
       clipInputMap.set(v.id, inputIndex);
@@ -529,10 +587,8 @@ ${eventsSection}`;
       inputIndex++;
     });
 
-    // Audios puros (pistas de sonido dedicadas)
     eligibleAudioClips.forEach((a) => {
       if (a.isVideoAudio) {
-        // Reutilizar el input index del video si ya fue cargado
         const existingIdx = clipInputMap.get(a.id);
         if (existingIdx !== undefined) {
           audioInputEntries.push({ index: existingIdx, clip: a });
@@ -546,13 +602,12 @@ ${eventsSection}`;
     });
 
     // 4. Composición de video
-    // Unidades visuales: clips sueltos o cadenas de clips unidos por transiciones (xfade)
     const blurScale = Math.min(width, height) / 1080;
     const visualClips = [...visualVideoClips, ...visualImageClips];
     const visualById = new Map(visualClips.map((c) => [c.id, c]));
 
-    const transitionIn = new Map(); // clip.id -> par cuya transición entra en este clip
-    const transitionOut = new Map(); // clip.id -> par cuya transición sale de este clip
+    const transitionIn = new Map();
+    const transitionOut = new Map();
     if (effects) {
       tracks.forEach((track, tIdx) => {
         if (track.hidden) return;
@@ -571,7 +626,7 @@ ${eventsSection}`;
     const chained = new Set();
     visualClips.forEach((clip) => {
       if (chained.has(clip.id)) return;
-      if (transitionIn.has(clip.id)) return; // se añade desde el inicio de su cadena
+      if (transitionIn.has(clip.id)) return;
       if (!transitionOut.has(clip.id)) {
         units.push({ clips: [clip], type: clip.type, trackIndex: clip.trackIndex });
         return;
@@ -587,14 +642,12 @@ ${eventsSection}`;
       units.push({ clips: chain, type: clip.type, trackIndex: clip.trackIndex });
     });
 
-    // Mismo orden de capas que la vista previa: videos debajo, imágenes encima, luego por pista
     units.sort((a, b) => {
       if (a.type === 'video' && b.type === 'image') return -1;
       if (a.type === 'image' && b.type === 'video') return 1;
       return a.trackIndex - b.trackIndex;
     });
 
-    // Stream de un clip: recorte, escala, filtro de color y transparencias de animación
     const buildClipStream = (clip, tag, relative) => {
       const index = clipInputMap.get(clip.id);
       const dur = clip.duration;
@@ -634,7 +687,6 @@ ${eventsSection}`;
         const clipTag = `vis_clip_${u}`;
         const shiftedTag = `vis_shift_${u}`;
         const { xExpr, yExpr, start, end } = buildClipStream(clip, clipTag, false);
-        // Desplazar los timestamps al inicio del clip para que el overlay muestre el frame correcto
         filterParts.push(`[${clipTag}]setpts=PTS+${start.toFixed(3)}/TB[${shiftedTag}]`);
         filterParts.push(
           `[${currentVideoOut}][${shiftedTag}]overlay=x='${xExpr}':y='${yExpr}':eof_action=pass:enable='between(t,${start},${end})'[${outTag}]`
@@ -643,9 +695,6 @@ ${eventsSection}`;
         return;
       }
 
-      // Cadena con transiciones: cada clip a pantalla completa sobre fondo transparente,
-      // con medio tiempo de transición congelado a cada lado del corte (tpad clone),
-      // y luego xfade entre ellos. La duración total coincide con la línea de tiempo.
       const fullTags = [];
       const lengths = [];
       unit.clips.forEach((clip, i) => {
@@ -692,17 +741,15 @@ ${eventsSection}`;
       currentVideoOut = outTag;
     });
 
-    // C) Quemar subtítulos con libass
+    // Quemar subtítulos con libass
     if (hasSubtitles) {
       const subTag = 'v_with_subs';
-      const escapedAssPath = tempAssFile.replace(/\\/g, '/').replace(/:/g, '\\:');
-      filterParts.push(
-        `[${currentVideoOut}]ass='${escapedAssPath}'[${subTag}]`
-      );
+      const escapedAssPath = escapeFfmpegFilterPath(tempAssFile);
+      filterParts.push(`[${currentVideoOut}]ass='${escapedAssPath}'[${subTag}]`);
       currentVideoOut = subTag;
     }
 
-    // 5. Composición y mezcla de Audio (SOLO clips no silenciados con volumen > 0)
+    // 5. Composición y mezcla de Audio
     const audioSourceTags = [];
     audioInputEntries.forEach(({ index, clip }, idx) => {
       const aTag = `a_track_${idx}`;
@@ -742,7 +789,6 @@ ${eventsSection}`;
     let currentAudioOut = null;
     if (audioSourceTags.length > 1) {
       currentAudioOut = 'a_mixed';
-      // amix normalizado con volume para compensar la atenuación 1/N
       filterParts.push(
         `${audioSourceTags.join('')}amix=inputs=${audioSourceTags.length}:duration=longest:dropout_transition=0,volume=${audioSourceTags.length}[${currentAudioOut}]`
       );
@@ -750,7 +796,6 @@ ${eventsSection}`;
       currentAudioOut = audioSourceTags[0].replace(/[\[\]]/g, '');
     }
 
-    // Si todas las pistas están silenciadas o no hay audio, generar pista de silencio
     if (!currentAudioOut) {
       inputs.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
       currentAudioOut = `${inputIndex}:a`;
@@ -778,16 +823,20 @@ ${eventsSection}`;
       '-c:a', 'aac',
       '-b:a', '256k',
       '-ar', '48000',
+      '-movflags', '+faststart',
       '-t', safeTotalDuration.toString(),
       outputPath
     );
 
     console.log('[EXPORT] Ejecutando FFmpeg optimizado...');
 
-    const ffmpegProc = spawn('ffmpeg', args);
+    const ffmpegProc = spawn('ffmpeg', args, { windowsHide: true });
+    let cancelled = false;
+    let stderrTail = '';
 
     ffmpegProc.stderr.on('data', (data) => {
       const text = data.toString();
+      stderrTail = (stderrTail + text).slice(-1200);
       const match = text.match(/time=(\d+):(\d+):(\d+\.\d+)/);
       if (match) {
         const hours = parseFloat(match[1]);
@@ -800,37 +849,47 @@ ${eventsSection}`;
     });
 
     ffmpegProc.on('close', (code) => {
-      try {
-        if (fs.existsSync(tempAssFile)) fs.unlinkSync(tempAssFile);
-      } catch (e) {}
+      cleanupTemp();
+
+      if (cancelled) {
+        onError(new Error('Exportación cancelada por el usuario.'));
+        return;
+      }
 
       if (code === 0) {
         onProgress(100);
         onFinish(outputPath);
       } else {
-        onError(new Error(`FFmpeg terminó con código de error ${code}`));
+        const lastLine = stderrTail.trim().split(/\r?\n/).pop() || '';
+        const detail = lastLine ? `: ${lastLine}` : '';
+        onError(new Error(`FFmpeg terminó con código ${code}${detail}`));
       }
     });
 
     ffmpegProc.on('error', (err) => {
-      try {
-        if (fs.existsSync(tempAssFile)) fs.unlinkSync(tempAssFile);
-      } catch (e) {}
+      cleanupTemp();
+      if (err && err.code === 'ENOENT') {
+        onError(new Error('FFmpeg no está instalado o no se encuentra en el PATH del sistema.'));
+        return;
+      }
       onError(err);
     });
 
     return {
       cancel: () => {
+        cancelled = true;
         try {
-          ffmpegProc.kill('SIGKILL');
-          if (fs.existsSync(tempAssFile)) fs.unlinkSync(tempAssFile);
+          if (process.platform === 'win32') {
+            ffmpegProc.kill();
+          } else {
+            ffmpegProc.kill('SIGKILL');
+          }
+          cleanupTemp();
         } catch (e) {}
       }
     };
   } catch (err) {
-    try {
-      if (fs.existsSync(tempAssFile)) fs.unlinkSync(tempAssFile);
-    } catch (e) {}
+    cleanupTemp();
     onError(err);
     return { cancel: () => {} };
   }
@@ -838,5 +897,10 @@ ${eventsSection}`;
 
 module.exports = {
   exportProjectNatively,
-  detectGpuEncoder
+  detectGpuEncoder,
+  ALLOWED_MEDIA_EXTS,
+  colorToAss,
+  cleanFontName,
+  sanitizeAssText,
+  escapeFfmpegFilterPath
 };

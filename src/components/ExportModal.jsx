@@ -20,12 +20,30 @@ export default function ExportModal({
   const [gpuInfo, setGpuInfo] = useState(null);
 
   useEffect(() => {
-    if (isOpen && window.cortexAPI?.getGpuInfo) {
-      window.cortexAPI.getGpuInfo().then((info) => setGpuInfo(info)).catch(() => {});
+    if (isOpen) {
+      setProgress(0);
+      setExportedFilePath(null);
+      setErrorMsg('');
+      if (window.cortexAPI?.getGpuInfo) {
+        window.cortexAPI.getGpuInfo().then((info) => setGpuInfo(info)).catch(() => {});
+      }
     }
   }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const handleCancelExport = async () => {
+    if (isExporting && window.cortexAPI?.cancelExport) {
+      try {
+        await window.cortexAPI.cancelExport();
+      } catch (e) {}
+      setIsExporting(false);
+      setProgress(0);
+      setErrorMsg('Exportación cancelada.');
+      return;
+    }
+    onClose();
+  };
 
   const handleStartExport = async () => {
     setIsExporting(true);
@@ -33,6 +51,7 @@ export default function ExportModal({
     setErrorMsg('');
     setExportedFilePath(null);
 
+    let unsubscribeProgress = null;
     try {
       let targetPath = null;
       if (window.cortexAPI?.saveFileDialog) {
@@ -42,7 +61,7 @@ export default function ExportModal({
           return;
         }
       } else {
-        targetPath = `/tmp/${fileName}`;
+        targetPath = fileName;
       }
 
       // Determinar dimensiones según aspect ratio
@@ -61,12 +80,7 @@ export default function ExportModal({
         height = Math.round(height * 0.666);
       }
 
-      // Buscar audio si existe en las pistas universales
-      const allClips = tracks.flatMap((t) => t.clips);
-      const primaryAudio = allClips.find((c) => c.type === 'audio')?.path || allClips.find((c) => c.type === 'video')?.path || null;
-
       // Escuchar progreso nativo de FFmpeg
-      let unsubscribeProgress = null;
       if (window.cortexAPI?.onExportProgress) {
         unsubscribeProgress = window.cortexAPI.onExportProgress((p) => {
           setProgress(p);
@@ -85,7 +99,6 @@ export default function ExportModal({
           tracks
         });
 
-        if (unsubscribeProgress) unsubscribeProgress();
         setProgress(100);
         setExportedFilePath(targetPath);
         setIsExporting(false);
@@ -106,6 +119,8 @@ export default function ExportModal({
       console.error('Error en exportación nativa:', err);
       setErrorMsg(err.message || 'Error al exportar video');
       setIsExporting(false);
+    } finally {
+      if (unsubscribeProgress) unsubscribeProgress();
     }
   };
 
@@ -255,11 +270,10 @@ export default function ExportModal({
         {/* Footer */}
         <div className="mt-6 flex items-center justify-end space-x-3">
           <button
-            onClick={onClose}
-            disabled={isExporting}
+            onClick={handleCancelExport}
             className="px-4 py-2 rounded-lg bg-[#22222a] hover:bg-[#2b2b35] text-gray-300 text-xs font-medium transition-colors"
           >
-            {exportedFilePath ? 'Cerrar' : 'Cancelar'}
+            {exportedFilePath ? 'Cerrar' : isExporting ? 'Cancelar exportación' : 'Cancelar'}
           </button>
           {!exportedFilePath && (
             <button

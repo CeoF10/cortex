@@ -9,6 +9,7 @@ import AutoSubtitleModal from './components/AutoSubtitleModal';
 import ExportModal from './components/ExportModal';
 import { SUBTITLE_THEMES, SUBTITLE_BG_MODES } from './utils/presets';
 import { isTypingTarget } from './utils/dom';
+import { normalizeMediaUrl } from './utils/mediaUrl';
 import { findPreviousAdjacentClip, isTransitionableClip, DEFAULT_TRANSITION_DURATION } from '../shared/effects.mjs';
 
 const STORAGE_KEY = 'cortex_projects_v2';
@@ -34,20 +35,7 @@ const DEFAULT_PROJECTS = [
   }
 ];
 
-export function normalizeMediaUrl(url, filePath) {
-  if (url && typeof url === 'string') {
-    if (url.startsWith('file://')) return url;
-    if (url.startsWith('media://')) {
-      const raw = url.replace(/^media:\/\//, '');
-      const decoded = decodeURIComponent(raw.startsWith('/') ? raw : '/' + raw);
-      return 'file://' + decoded;
-    }
-  }
-  if (filePath && typeof filePath === 'string') {
-    return 'file://' + (filePath.startsWith('/') ? filePath : '/' + filePath);
-  }
-  return url || '';
-}
+export { normalizeMediaUrl };
 
 export function sanitizeProject(p) {
   if (!p) return p;

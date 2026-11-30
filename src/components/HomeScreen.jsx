@@ -13,6 +13,7 @@ export default function HomeScreen({ projects, onNewProject, onOpenProject, onDe
   const [search, setSearch] = useState('');
   const [section, setSection] = useState('home');
   const [layout, setLayout] = useState('grid');
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const contentRef = useRef(null);
   const visibleProjects = useMemo(() => {
     const matches = [...projects].filter(p => p.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
@@ -60,7 +61,30 @@ export default function HomeScreen({ projects, onNewProject, onOpenProject, onDe
             {visibleProjects.length === 0 ? <div className="home-empty"><div><Film size={29} strokeWidth={1.4} /></div><h3>{search.trim() ? 'No encontramos ese proyecto' : 'El comienzo de una gran historia'}</h3><p>{search.trim() ? 'Prueba con otro nombre o limpia la búsqueda.' : 'Crea tu primer proyecto y empieza a darle forma a tus ideas.'}</p><button className="cortex-primary" onClick={() => search.trim() ? setSearch('') : onNewProject('16:9')}>{search.trim() ? 'Limpiar búsqueda' : 'Crear proyecto'}<Plus size={16} /></button></div> : <div className={`project-collection ${layout === 'list' ? 'is-list' : ''}`}>
               {visibleProjects.map(project => <article className="project-card" key={project.id}>
                 <button className="project-open" onClick={() => onOpenProject(project.id)} aria-label={`Abrir ${project.name}`}><div className="project-thumbnail">{project.thumbnail ? <img src={project.thumbnail} alt="" loading="lazy" /> : <div className="project-placeholder"><Film size={35} strokeWidth={1.2} /></div>}<span className="project-ratio">{project.aspectRatio || '16:9'}</span><span className="project-duration">{formatDuration(project.totalDuration || 0)}</span><span className="project-play"><Play size={19} fill="currentColor" /></span></div><div className="project-info"><h3>{project.name}</h3><p>{new Date(project.updatedAt).toLocaleDateString('es', { day: 'numeric', month: 'short', year: 'numeric' })}<span>·</span>{project.clipCount || 0} clips</p></div></button>
-                <div className="project-actions"><button onClick={() => onDuplicateProject(project.id)} aria-label={`Duplicar ${project.name}`} title="Duplicar proyecto"><Copy size={14} /></button><button className="delete-project" onClick={() => onDeleteProject(project.id)} aria-label={`Eliminar ${project.name}`} title="Eliminar proyecto"><Trash2 size={14} /></button></div>
+                <div className="project-actions">
+                  <button onClick={() => onDuplicateProject(project.id)} aria-label={`Duplicar ${project.name}`} title="Duplicar proyecto"><Copy size={14} /></button>
+                  {confirmDeleteId === project.id ? (
+                    <button
+                      className="delete-project"
+                      onClick={() => { setConfirmDeleteId(null); onDeleteProject(project.id); }}
+                      onBlur={() => setConfirmDeleteId(null)}
+                      aria-label={`Confirmar eliminar ${project.name}`}
+                      title="Haz clic de nuevo para confirmar"
+                      style={{ color: '#fda4af', background: '#3e202b', fontSize: '10px', fontWeight: 700, paddingInline: '8px' }}
+                    >
+                      ¿Eliminar?
+                    </button>
+                  ) : (
+                    <button
+                      className="delete-project"
+                      onClick={() => setConfirmDeleteId(project.id)}
+                      aria-label={`Eliminar ${project.name}`}
+                      title="Eliminar proyecto"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
               </article>)}
             </div>}
           </section>

@@ -18,6 +18,7 @@ release/
 .vite-temp/
 thumbnails/*
 !thumbnails/.gitkeep
+output/
 
 # Python / Entorno virtual
 __pycache__/

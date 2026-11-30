@@ -12,6 +12,7 @@ import {
 import { formatTimecode } from '../utils/timeFormat';
 import { calculateClipAnimation } from '../utils/animations';
 import { isTypingTarget } from '../utils/dom';
+import { normalizeMediaUrl } from '../utils/mediaUrl';
 import { drawTransition, getLayerCanvas } from '../utils/transitions';
 import { getClipFilterParams, buildCssFilter, vignetteDarkness, getTrackTransitions } from '../../shared/effects.mjs';
 
@@ -86,7 +87,7 @@ export default function CanvasPlayer({
     const activeKeys = new Set();
 
     allClips.forEach((clip) => {
-      const src = clip.url || (clip.path ? 'file://' + clip.path : null);
+      const src = normalizeMediaUrl(clip.url, clip.path);
       if (!src) return;
       activeKeys.add(clip.id);
       activeKeys.add(src);
@@ -94,8 +95,8 @@ export default function CanvasPlayer({
       if (!map.has(clip.id)) {
         if (clip.type === 'video') {
           const v = document.createElement('video');
-          v.src = src;
           v.crossOrigin = 'anonymous';
+          v.src = src;
           v.preload = 'auto';
           v.muted = isMutedRef.current;
           v.onloadedmetadata = () => {
@@ -114,6 +115,7 @@ export default function CanvasPlayer({
           map.set(src, v);
         } else if (clip.type === 'audio') {
           const a = document.createElement('audio');
+          a.crossOrigin = 'anonymous';
           a.src = src;
           a.preload = 'auto';
           a.muted = isMutedRef.current;
@@ -126,7 +128,7 @@ export default function CanvasPlayer({
           map.set(src, a);
         } else if (clip.type === 'image') {
           const img = new Image();
-          if (src.startsWith('http://') || src.startsWith('https://')) {
+          if (src.startsWith('http://') || src.startsWith('https://') || src.startsWith('media://')) {
             img.crossOrigin = 'anonymous';
           }
           img.onload = () => {
@@ -138,16 +140,9 @@ export default function CanvasPlayer({
           map.set(src, img);
           if (clip.path) {
             map.set(clip.path, img);
-            map.set('file://' + clip.path, img);
-            try {
-              map.set('file://' + encodeURI(clip.path), img);
-            } catch (e) {}
           }
           if (clip.url) {
             map.set(clip.url, img);
-            try {
-              map.set(decodeURI(clip.url), img);
-            } catch (e) {}
           }
           if (img.complete) {
             renderFrameRef.current?.();
@@ -209,24 +204,20 @@ export default function CanvasPlayer({
   // Dibuja un video o imagen con su animación, transformación, filtro de color y viñeta
   const drawVisualClip = useCallback((ctx, clip, time, width, height) => {
     const map = mediaElementsRef.current;
+    const normalizedSrc = normalizeMediaUrl(clip.url, clip.path);
     let mediaEl =
       map.get(clip.id) ||
+      (normalizedSrc ? map.get(normalizedSrc) : null) ||
       map.get(clip.url) ||
-      (clip.path ? map.get(clip.path) || map.get('file://' + clip.path) : null);
-
-    if (!mediaEl && clip.url) {
-      try {
-        mediaEl = map.get(decodeURI(clip.url));
-      } catch (e) {}
-    }
+      (clip.path ? map.get(clip.path) : null);
 
     // Auto-crear / cargar imagen si todavía no existe o si no ha terminado de cargar
     if (clip.type === 'image') {
       if (!mediaEl) {
-        const src = clip.url || (clip.path ? 'file://' + clip.path : null);
+        const src = normalizedSrc;
         if (src) {
           mediaEl = new Image();
-          if (src.startsWith('http://') || src.startsWith('https://')) {
+          if (src.startsWith('http://') || src.startsWith('https://') || src.startsWith('media://')) {
             mediaEl.crossOrigin = 'anonymous';
           }
           mediaEl.onload = () => renderFrameRef.current?.();
@@ -236,7 +227,6 @@ export default function CanvasPlayer({
           map.set(src, mediaEl);
           if (clip.path) {
             map.set(clip.path, mediaEl);
-            map.set('file://' + clip.path, mediaEl);
           }
         }
       } else if (!mediaEl.complete) {

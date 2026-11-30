@@ -1,10 +1,11 @@
-const { app, BrowserWindow, ipcMain, dialog, protocol, shell, net } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, protocol, shell, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { Readable } = require('stream');
 const { spawn, execFile } = require('child_process');
 const { pathToFileURL } = require('url');
-const { exportProjectNatively, detectGpuEncoder } = require('./ffmpeg_export.cjs');
+const { exportProjectNatively, detectGpuEncoder, ALLOWED_MEDIA_EXTS } = require('./ffmpeg_export.cjs');
 
 // Migrar datos (proyectos guardados en localStorage) de la carpeta del nombre anterior
 (function migrateLegacyUserData() {
@@ -25,6 +26,77 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 let mainWindow = null;
 let currentExportSession = null;
 
+const VIDEO_EXTS = ['mp4', 'mov', 'webm', 'mkv', 'avi'];
+const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'gif'];
+const AUDIO_EXTS = ['mp3', 'wav', 'aac', 'm4a', 'ogg', 'flac'];
+const MAX_CACHE_ENTRIES = 200;
+
+const DIST_INDEX_PATH = path.resolve(__dirname, '../dist/index.html');
+const DIST_INDEX_URL = pathToFileURL(DIST_INDEX_PATH).href;
+
+// Utilidad de caché con límite superior para evitar crecimiento infinito en sesiones largas
+function setBoundedCache(map, key, value) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  if (map.size > MAX_CACHE_ENTRIES) {
+    const oldestKey = map.keys().next().value;
+    map.delete(oldestKey);
+  }
+}
+
+// Convierte una ruta local absoluta (Linux o Windows) al esquema seguro media://local/?path=...
+function toMediaUrl(filePath) {
+  return `media://local/?path=${encodeURIComponent(filePath)}`;
+}
+
+// Verifica que una ruta sea un archivo multimedia real, absoluto y fuera de rutas sensibles del sistema
+function resolveAllowedMediaFile(filePath, extraExts = null) {
+  if (typeof filePath !== 'string' || !filePath || filePath.includes('\0')) return null;
+  if (!path.isAbsolute(filePath)) return null;
+  // Bloquear rutas de dispositivo en Windows (\\.\, \\?\)
+  if (/^\\\\[.?]\\/.test(filePath)) return null;
+
+  const isAllowedExt = (p) => {
+    const ext = path.extname(p).toLowerCase().replace(/^\./, '');
+    return ALLOWED_MEDIA_EXTS.has(ext) || (extraExts ? extraExts.has(ext) : false);
+  };
+
+  if (!isAllowedExt(filePath)) return null;
+
+  try {
+    const realPath = fs.realpathSync(filePath);
+    if (!isAllowedExt(realPath)) return null;
+
+    // Evitar lectura accidental de archivos en directorios críticos del SO
+    const normalized = realPath.replace(/\\/g, '/').toLowerCase();
+    if (process.platform !== 'win32') {
+      if (/^\/(etc|proc|sys|dev|boot)\//.test(normalized)) return null;
+    } else {
+      if (/^[a-z]:\/windows\/(system32|syswow64)\//.test(normalized)) return null;
+    }
+
+    const stat = fs.statSync(realPath);
+    return stat.isFile() ? realPath : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// Comprueba si una URL corresponde únicamente a la propia aplicación (build local o servidor Vite en dev)
+function isOwnAppUrl(url) {
+  if (typeof url !== 'string' || !url) return false;
+  const cleanUrl = url.split('#')[0].split('?')[0];
+  if (cleanUrl === DIST_INDEX_URL) return true;
+
+  // En desarrollo (app no empaquetada), permitir el servidor local de Vite
+  if (!app.isPackaged) {
+    const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+    if (devServerUrl && url.startsWith(devServerUrl)) return true;
+    if (/^http:\/\/(localhost|127\.0\.0\.1):5173(\/|$)/.test(url)) return true;
+  }
+  return false;
+}
+
 // Convierte "30000/1001" en 29.97 sin usar eval()
 function parseFrameRate(rate) {
   if (!rate || typeof rate !== 'string') return 30;
@@ -39,34 +111,78 @@ const probeCache = new Map();
 function getProbeMetadata(filePath) {
   if (probeCache.has(filePath)) return probeCache.get(filePath);
   const promise = probeMetadataUncached(filePath);
-  probeCache.set(filePath, promise);
+  setBoundedCache(probeCache, filePath, promise);
   return promise;
 }
 
 function probeMetadataUncached(filePath) {
   return new Promise((resolve) => {
-    execFile('ffprobe', ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath], (err, stdout) => {
-      if (err || !stdout) return resolve({ duration: 30, width: 1920, height: 1080, fps: 30 });
-      try {
-        const data = JSON.parse(stdout);
-        const formatDur = parseFloat(data.format?.duration);
-        const streamDur = parseFloat(data.streams?.find((s) => s.duration && parseFloat(s.duration) > 0)?.duration);
-        const duration = (!isNaN(formatDur) && formatDur > 0) ? formatDur : ((!isNaN(streamDur) && streamDur > 0) ? streamDur : 30);
-        const videoStream = data.streams?.find((s) => s.codec_type === 'video');
-        resolve({
-          duration: Math.round(duration * 100) / 100,
-          width: videoStream?.width || 1920,
-          height: videoStream?.height || 1080,
-          fps: parseFrameRate(videoStream?.r_frame_rate)
-        });
-      } catch (e) {
-        resolve({ duration: 30, width: 1920, height: 1080, fps: 30 });
+    execFile(
+      'ffprobe',
+      ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
+      { windowsHide: true, timeout: 10000, maxBuffer: 1024 * 1024 * 4 },
+      (err, stdout) => {
+        if (err || !stdout) return resolve({ duration: 30, width: 1920, height: 1080, fps: 30 });
+        try {
+          const data = JSON.parse(stdout);
+          const formatDur = parseFloat(data.format?.duration);
+          const streamDur = parseFloat(data.streams?.find((s) => s.duration && parseFloat(s.duration) > 0)?.duration);
+          const duration = (!isNaN(formatDur) && formatDur > 0) ? formatDur : ((!isNaN(streamDur) && streamDur > 0) ? streamDur : 30);
+          const videoStream = data.streams?.find((s) => s.codec_type === 'video');
+          resolve({
+            duration: Math.round(duration * 100) / 100,
+            width: videoStream?.width || 1920,
+            height: videoStream?.height || 1080,
+            fps: parseFrameRate(videoStream?.r_frame_rate)
+          });
+        } catch (e) {
+          resolve({ duration: 30, width: 1920, height: 1080, fps: 30 });
+        }
       }
+    );
+  });
+}
+
+// Localiza el script y el ejecutable de Python de forma compatible con Linux, macOS y Windows
+function resolvePythonRuntime() {
+  const baseDir = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '..');
+  const scriptPath = path.join(baseDir, 'python', 'transcribe.py');
+  const isWin = process.platform === 'win32';
+
+  const venvCandidates = isWin
+    ? [
+        path.join(baseDir, 'python', 'venv', 'Scripts', 'python.exe'),
+        path.join(baseDir, 'python', '.venv', 'Scripts', 'python.exe')
+      ]
+    : [
+        path.join(baseDir, 'python', 'venv', 'bin', 'python'),
+        path.join(baseDir, 'python', 'venv', 'bin', 'python3'),
+        path.join(baseDir, 'python', '.venv', 'bin', 'python')
+      ];
+
+  for (const candidate of venvCandidates) {
+    if (fs.existsSync(candidate)) {
+      return { pythonExe: candidate, scriptPath, isVenv: true };
+    }
+  }
+
+  return {
+    pythonExe: isWin ? 'python' : 'python3',
+    scriptPath,
+    isVenv: false
+  };
+}
+
+// Comprueba si un binario existe en el PATH
+function checkBinary(cmd, args = ['-version']) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { windowsHide: true, timeout: 4000 }, (err) => {
+      resolve(!err);
     });
   });
 }
 
-// Registrar esquema privilegiado para streaming de video/audio local
+// Registrar esquema seguro para streaming de video/audio/imagen local (compatible con webSecurity: true)
 protocol.registerSchemesAsPrivileged([
   {
     scheme: 'media',
@@ -75,10 +191,33 @@ protocol.registerSchemesAsPrivileged([
       secure: true,
       supportFetchAPI: true,
       stream: true,
-      bypassCSP: true
+      corsEnabled: true
     }
   }
 ]);
+
+// Defensa en profundidad para cualquier WebContents creado en la app
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
+
+  contents.on('will-navigate', (event, url) => {
+    if (!isOwnAppUrl(url)) {
+      event.preventDefault();
+    }
+  });
+
+  contents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        shell.openExternal(parsed.href);
+      }
+    } catch (e) {}
+    return { action: 'deny' };
+  });
+});
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -95,22 +234,13 @@ function createWindow() {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
-      webSecurity: false // Permite previsualización nativa de archivos locales
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      webviewTag: false
     }
   });
 
   mainWindow.setMenuBarVisibility(false);
-
-  // La app nunca abre ventanas ni navega fuera de sí misma; los enlaces web van al navegador
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//.test(url)) shell.openExternal(url);
-    return { action: 'deny' };
-  });
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-    const isOwnPage = url.startsWith('file://') || (devServerUrl && url.startsWith(devServerUrl)) || url.startsWith('http://localhost:5173/');
-    if (!isOwnPage) event.preventDefault();
-  });
 
   mainWindow.webContents.on('console-message', (event, ...args) => {
     if (event && typeof event === 'object' && event.message !== undefined) {
@@ -120,7 +250,7 @@ function createWindow() {
     }
   });
 
-  mainWindow.webContents.on('render-process-gone', (event, details) => {
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
     console.error('[RENDERER PROCESS GONE]:', details);
   });
 
@@ -132,25 +262,60 @@ function createWindow() {
   });
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-  const distPath = path.join(__dirname, '../dist/index.html');
 
-  if (devServerUrl) {
+  if (devServerUrl && !app.isPackaged) {
     mainWindow.loadURL(devServerUrl);
-  } else if (fs.existsSync(distPath)) {
-    mainWindow.loadFile(distPath);
-  } else {
+  } else if (fs.existsSync(DIST_INDEX_PATH)) {
+    mainWindow.loadFile(DIST_INDEX_PATH);
+  } else if (!app.isPackaged) {
     mainWindow.loadURL('http://localhost:5173');
+  } else {
+    console.error('No se encontró dist/index.html. Ejecuta "npm run build" antes de iniciar.');
   }
 }
 
 app.whenReady().then(() => {
-  // Protocolo personalizado para reproducir archivos locales si alguna ruta aún usa media://
+  // Denegar todos los permisos web por defecto (cámara, micrófono, geolocalización, notificaciones, etc.)
+  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
+    callback(false);
+  });
+  session.defaultSession.setPermissionCheckHandler(() => false);
+
+  // Protocolo seguro para reproducir archivos multimedia locales con soporte completo para Windows y Linux
   protocol.handle('media', (request) => {
+    const corsHeaders = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+      'Cross-Origin-Resource-Policy': 'cross-origin',
+      'Timing-Allow-Origin': '*'
+    };
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders });
+    }
+
     try {
-      const rawPath = request.url.replace(/^media:\/\//, '');
-      const filePath = decodeURIComponent(rawPath.startsWith('/') ? rawPath : '/' + rawPath);
-      if (!isExistingFile(filePath)) {
-        return new Response('Not Found', { status: 404 });
+      let requestedPath = '';
+      try {
+        const parsed = new URL(request.url);
+        if (parsed.searchParams.has('path')) {
+          requestedPath = parsed.searchParams.get('path') || '';
+        } else {
+          // Compatibilidad con URLs antiguas media:///ruta/archivo.mp4
+          let p = decodeURIComponent(parsed.pathname || '');
+          if (process.platform === 'win32' && /^\/[a-zA-Z]:\//.test(p)) {
+            p = p.slice(1);
+          }
+          requestedPath = p;
+        }
+      } catch (e) {
+        const rawPath = request.url.replace(/^media:\/\//, '');
+        requestedPath = decodeURIComponent(rawPath.startsWith('/') ? rawPath : '/' + rawPath);
+      }
+
+      const filePath = resolveAllowedMediaFile(requestedPath);
+      if (!filePath) {
+        return new Response('Forbidden or Not Found', { status: 404, headers: corsHeaders });
       }
 
       const stat = fs.statSync(filePath);
@@ -158,30 +323,38 @@ app.whenReady().then(() => {
       const range = request.headers.get('range');
       const ext = path.extname(filePath).toLowerCase();
 
-      const mimeType = ext === '.mp3' ? 'audio/mpeg' :
-                       ext === '.wav' ? 'audio/wav' :
-                       ext === '.ogg' ? 'audio/ogg' :
-                       ext === '.m4a' || ext === '.aac' ? 'audio/mp4' :
-                       ext === '.mp4' ? 'video/mp4' :
-                       ext === '.webm' ? 'video/webm' :
-                       ext === '.mov' ? 'video/quicktime' :
-                       ext === '.mkv' ? 'video/x-matroska' :
-                       ext === '.flac' ? 'audio/flac' :
-                       ext === '.webp' ? 'image/webp' :
-                       ext === '.gif' ? 'image/gif' :
-                       ext === '.png' ? 'image/png' :
-                       ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' :
-                       'application/octet-stream';
+      const mimeMap = {
+        '.mp3': 'audio/mpeg',
+        '.wav': 'audio/wav',
+        '.ogg': 'audio/ogg',
+        '.m4a': 'audio/mp4',
+        '.aac': 'audio/aac',
+        '.flac': 'audio/flac',
+        '.mp4': 'video/mp4',
+        '.webm': 'video/webm',
+        '.mov': 'video/quicktime',
+        '.mkv': 'video/x-matroska',
+        '.avi': 'video/x-msvideo',
+        '.webp': 'image/webp',
+        '.gif': 'image/gif',
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg'
+      };
+      const mimeType = mimeMap[ext] || 'application/octet-stream';
 
       const match = range ? /^bytes=(\d*)-(\d*)$/.exec(range.trim()) : null;
       if (range && !match) {
-        return new Response('Range Not Satisfiable', { status: 416, headers: { 'Content-Range': `bytes */${fileSize}` } });
+        return new Response('Range Not Satisfiable', {
+          status: 416,
+          headers: { ...corsHeaders, 'Content-Range': `bytes */${fileSize}` }
+        });
       }
+
       if (match) {
         let start;
         let end;
         if (match[1] === '') {
-          // Rango sufijo: los últimos N bytes
           const suffix = parseInt(match[2], 10) || 0;
           start = Math.max(0, fileSize - suffix);
           end = fileSize - 1;
@@ -190,36 +363,43 @@ app.whenReady().then(() => {
           end = match[2] ? Math.min(parseInt(match[2], 10), fileSize - 1) : fileSize - 1;
         }
         if (start >= fileSize || start > end) {
-          return new Response('Range Not Satisfiable', { status: 416, headers: { 'Content-Range': `bytes */${fileSize}` } });
+          return new Response('Range Not Satisfiable', {
+            status: 416,
+            headers: { ...corsHeaders, 'Content-Range': `bytes */${fileSize}` }
+          });
         }
         const chunkSize = (end - start) + 1;
         const nodeStream = fs.createReadStream(filePath, { start, end });
+        nodeStream.on('error', () => {});
         const webStream = Readable.toWeb(nodeStream);
 
         return new Response(webStream, {
           status: 206,
           headers: {
+            ...corsHeaders,
             'Content-Range': `bytes ${start}-${end}/${fileSize}`,
             'Accept-Ranges': 'bytes',
             'Content-Length': String(chunkSize),
             'Content-Type': mimeType
           }
         });
-      } else {
-        const nodeStream = fs.createReadStream(filePath);
-        const webStream = Readable.toWeb(nodeStream);
-        return new Response(webStream, {
-          status: 200,
-          headers: {
-            'Accept-Ranges': 'bytes',
-            'Content-Length': String(fileSize),
-            'Content-Type': mimeType
-          }
-        });
       }
+
+      const nodeStream = fs.createReadStream(filePath);
+      nodeStream.on('error', () => {});
+      const webStream = Readable.toWeb(nodeStream);
+      return new Response(webStream, {
+        status: 200,
+        headers: {
+          ...corsHeaders,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(fileSize),
+          'Content-Type': mimeType
+        }
+      });
     } catch (err) {
       console.error('Error cargando media local con esquema media://:', err);
-      return new Response('Error', { status: 500 });
+      return new Response('Error', { status: 500, headers: corsHeaders });
     }
   });
 
@@ -231,18 +411,17 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  if (currentExportSession) {
+    currentExportSession.cancel();
+    currentExportSession = null;
+  }
   if (process.platform !== 'darwin') app.quit();
 });
 
-// Solo la ventana propia (archivo local o servidor de desarrollo) puede llamar a la API del sistema
+// Solo la ventana propia puede invocar los canales IPC del sistema
 function isTrustedSender(event) {
   const url = event.senderFrame?.url || '';
-  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-  return (
-    url.startsWith('file://') ||
-    (devServerUrl && url.startsWith(devServerUrl)) ||
-    url.startsWith('http://localhost:5173/')
-  );
+  return isOwnAppUrl(url);
 }
 
 function handle(channel, fn) {
@@ -254,27 +433,19 @@ function handle(channel, fn) {
   });
 }
 
-function isExistingFile(p) {
-  try {
-    return typeof p === 'string' && path.isAbsolute(p) && fs.statSync(p).isFile();
-  } catch (e) {
-    return false;
-  }
-}
-
 // IPC: Abrir explorador de archivos
-handle('dialog:openFiles', async (event, options = {}) => {
+handle('dialog:openFiles', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Seleccionar videos, fotos o audios',
     properties: ['openFile', 'multiSelections'],
     filters: [
       {
         name: 'Archivos Multimedia',
-        extensions: ['mp4', 'mov', 'webm', 'mkv', 'avi', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'mp3', 'wav', 'aac', 'm4a', 'ogg', 'flac']
+        extensions: [...VIDEO_EXTS, ...IMAGE_EXTS, ...AUDIO_EXTS]
       },
-      { name: 'Videos', extensions: ['mp4', 'mov', 'webm', 'mkv', 'avi'] },
-      { name: 'Imágenes', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] },
-      { name: 'Audios', extensions: ['mp3', 'wav', 'aac', 'm4a', 'ogg', 'flac'] }
+      { name: 'Videos', extensions: VIDEO_EXTS },
+      { name: 'Imágenes', extensions: IMAGE_EXTS },
+      { name: 'Audios', extensions: AUDIO_EXTS }
     ]
   });
 
@@ -283,15 +454,11 @@ handle('dialog:openFiles', async (event, options = {}) => {
   return describeFiles(result.filePaths);
 });
 
-const VIDEO_EXTS = ['mp4', 'mov', 'webm', 'mkv', 'avi'];
-const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'gif'];
-const AUDIO_EXTS = ['mp3', 'wav', 'aac', 'm4a', 'ogg', 'flac'];
-
 async function describeFiles(filePaths) {
-  const valid = filePaths.filter((p) => {
-    const ext = path.extname(p).toLowerCase().replace('.', '');
-    return [...VIDEO_EXTS, ...IMAGE_EXTS, ...AUDIO_EXTS].includes(ext) && fs.existsSync(p);
-  });
+  const valid = filePaths
+    .slice(0, 200)
+    .map((p) => resolveAllowedMediaFile(p))
+    .filter(Boolean);
 
   return Promise.all(
     valid.map(async (filePath) => {
@@ -304,10 +471,10 @@ async function describeFiles(filePaths) {
       const meta = (type === 'video' || type === 'audio') ? await getProbeMetadata(filePath) : { duration: 3 };
 
       return {
-        id: 'media_' + Math.random().toString(36).substring(2, 9),
+        id: 'media_' + crypto.randomUUID().slice(0, 12),
         name: path.basename(filePath),
         path: filePath,
-        url: pathToFileURL(filePath).href,
+        url: toMediaUrl(filePath),
         type,
         size: stats.size,
         duration: meta.duration || (type === 'image' ? 3 : 30)
@@ -317,14 +484,16 @@ async function describeFiles(filePaths) {
 }
 
 // IPC: Describir archivos soltados con arrastrar y soltar
-handle('media:describeFiles', async (event, filePaths) => {
+handle('media:describeFiles', async (_event, filePaths) => {
   if (!Array.isArray(filePaths)) return [];
   return describeFiles(filePaths.filter((p) => typeof p === 'string'));
 });
 
 // IPC: Guardar archivo MP4 dialog
-handle('dialog:saveFile', async (event, defaultName = 'mi_video_cortex.mp4') => {
-  const safeName = path.basename(String(defaultName || 'mi_video_cortex.mp4'));
+handle('dialog:saveFile', async (_event, defaultName = 'mi_video_cortex.mp4') => {
+  let safeName = path.basename(String(defaultName || 'mi_video_cortex.mp4')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+  if (!/\.mp4$/i.test(safeName)) safeName += '.mp4';
+
   const result = await dialog.showSaveDialog(mainWindow, {
     title: 'Exportar Video',
     defaultPath: path.join(app.getPath('videos'), safeName),
@@ -334,33 +503,43 @@ handle('dialog:saveFile', async (event, defaultName = 'mi_video_cortex.mp4') => 
 });
 
 // IPC: Obtener metadatos reales con FFprobe
-handle('media:getMetadata', async (event, filePath) => {
-  if (!isExistingFile(filePath)) return { duration: 30, width: 1920, height: 1080, fps: 30 };
-  return getProbeMetadata(filePath);
+handle('media:getMetadata', async (_event, filePath) => {
+  const validPath = resolveAllowedMediaFile(filePath);
+  if (!validPath) return { duration: 30, width: 1920, height: 1080, fps: 30 };
+  return getProbeMetadata(validPath);
 });
 
 // Cache en memoria para formas de onda de audio
 const waveformCache = new Map();
 
 // IPC: Extraer ondas de sonido (waveform) de audio o video
-handle('media:getWaveform', async (event, filePath) => {
-  if (!isExistingFile(filePath)) return [];
-  if (waveformCache.has(filePath)) return waveformCache.get(filePath);
+handle('media:getWaveform', async (_event, filePath) => {
+  const validPath = resolveAllowedMediaFile(filePath);
+  if (!validPath) return [];
+  if (waveformCache.has(validPath)) return waveformCache.get(validPath);
 
   return new Promise((resolve) => {
-    if (!fs.existsSync(filePath)) return resolve([]);
-    // Extraer audio mono remuestreado a 20Hz en float32
-    const proc = spawn('ffmpeg', [
-      '-v', 'quiet',
-      '-i', filePath,
-      '-ac', '1',
-      '-ar', '20',
-      '-f', 'f32le',
-      'pipe:1'
-    ]);
+    const proc = spawn(
+      'ffmpeg',
+      [
+        '-v', 'quiet',
+        '-i', validPath,
+        '-ac', '1',
+        '-ar', '20',
+        '-f', 'f32le',
+        'pipe:1'
+      ],
+      { windowsHide: true }
+    );
 
     const chunks = [];
-    proc.stdout.on('data', (d) => chunks.push(d));
+    let totalBytes = 0;
+    const maxBytes = 1024 * 1024 * 8; // límite de 8MB (~28 horas de audio a 20Hz)
+
+    proc.stdout.on('data', (d) => {
+      totalBytes += d.length;
+      if (totalBytes <= maxBytes) chunks.push(d);
+    });
 
     proc.on('close', (code) => {
       if (code !== 0 || chunks.length === 0) return resolve([]);
@@ -368,7 +547,6 @@ handle('media:getWaveform', async (event, filePath) => {
       const numSamples = Math.floor(buf.length / 4);
       if (numSamples === 0) return resolve([]);
 
-      // Vista Float32 directa sobre el buffer (copiado para garantizar alineación de 4 bytes)
       const raw = new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + numSamples * 4));
       let maxVal = 0.0001;
       for (let i = 0; i < numSamples; i++) {
@@ -377,15 +555,13 @@ handle('media:getWaveform', async (event, filePath) => {
         if (val > maxVal) maxVal = val;
       }
 
-      // Normalizar picos entre 0.0 y 1.0 con compresión dinámica suave para mejor visualización
       const normalized = new Array(numSamples);
       for (let i = 0; i < numSamples; i++) {
         const ratio = raw[i] / maxVal;
-        // Aplicar curva logarítmica/raíz cuadrada ligera para resaltar partes suaves sin saturar
         normalized[i] = Math.round(Math.pow(ratio, 0.7) * 100) / 100;
       }
 
-      waveformCache.set(filePath, normalized);
+      setBoundedCache(waveformCache, validPath, normalized);
       resolve(normalized);
     });
 
@@ -395,57 +571,77 @@ handle('media:getWaveform', async (event, filePath) => {
 
 // IPC: Extraer thumbnail (execFile evita inyección de comandos con rutas que contengan comillas)
 const thumbnailCache = new Map();
-handle('media:extractThumbnail', async (event, filePath) => {
-  if (!isExistingFile(filePath)) return null;
-  if (thumbnailCache.has(filePath)) return thumbnailCache.get(filePath);
+handle('media:extractThumbnail', async (_event, filePath) => {
+  const validPath = resolveAllowedMediaFile(filePath);
+  if (!validPath) return null;
+  if (thumbnailCache.has(validPath)) return thumbnailCache.get(validPath);
 
   const promise = new Promise((resolve) => {
     execFile(
       'ffmpeg',
-      ['-v', 'quiet', '-ss', '1', '-i', filePath, '-frames:v', '1', '-q:v', '3', '-vf', 'scale=320:-1', '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1'],
-      { encoding: 'buffer', maxBuffer: 1024 * 1024 * 8 },
+      ['-v', 'quiet', '-ss', '1', '-i', validPath, '-frames:v', '1', '-q:v', '3', '-vf', 'scale=320:-1', '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1'],
+      { encoding: 'buffer', maxBuffer: 1024 * 1024 * 8, windowsHide: true, timeout: 15000 },
       (err, stdout) => {
         if (err || !stdout || stdout.length === 0) return resolve(null);
         resolve(`data:image/jpeg;base64,${stdout.toString('base64')}`);
       }
     );
   });
-  thumbnailCache.set(filePath, promise);
+  setBoundedCache(thumbnailCache, validPath, promise);
   return promise;
 });
 
 // IPC: Subtítulos automáticos con Python + Whisper
-handle('subtitles:transcribe', async (event, { filePath, model = 'base', language = 'es' }) => {
+handle('subtitles:transcribe', async (_event, { filePath, model = 'base', language = 'es' } = {}) => {
   return new Promise((resolve) => {
-    const scriptPath = path.join(__dirname, '../python/transcribe.py');
-    const venvPython = path.join(__dirname, '../python/venv/bin/python');
-    const pythonExe = fs.existsSync(venvPython) ? venvPython : 'python3';
-    if (!isExistingFile(filePath)) {
-      return resolve({ status: 'error', message: 'El archivo a transcribir no existe.' });
+    const validPath = resolveAllowedMediaFile(filePath);
+    if (!validPath) {
+      return resolve({ status: 'error', message: 'El archivo multimedia a transcribir no existe o no es compatible.' });
     }
-    const safeModel = /^[a-z0-9.\-]{1,32}$/i.test(String(model)) ? String(model) : 'base';
-    const safeLanguage = /^([a-z]{2,3}|auto)$/i.test(String(language)) ? String(language) : 'es';
-    // --opcion=valor evita que una ruta que empiece por "-" se interprete como otra opción
-    const args = [scriptPath, `--input=${filePath}`, `--model=${safeModel}`, `--language=${safeLanguage}`];
 
-    execFile(pythonExe, args, { maxBuffer: 1024 * 1024 * 10 }, (err, stdout) => {
-      if (stdout) {
-        try {
-          return resolve(JSON.parse(stdout.trim()));
-        } catch (e) {
-          // salida no JSON: se informa abajo
+    const { pythonExe, scriptPath } = resolvePythonRuntime();
+    if (!fs.existsSync(scriptPath)) {
+      return resolve({ status: 'error', message: 'No se encontró el módulo python/transcribe.py.' });
+    }
+
+    const ALLOWED_MODELS = new Set(['tiny', 'base', 'small', 'medium', 'large-v3', 'large-v3-turbo', 'distil-large-v3']);
+    const safeModel = ALLOWED_MODELS.has(String(model)) ? String(model) : 'base';
+    const safeLanguage = /^([a-z]{2,3}|auto)$/i.test(String(language)) ? String(language).toLowerCase() : 'es';
+    const args = [scriptPath, `--input=${validPath}`, `--model=${safeModel}`, `--language=${safeLanguage}`];
+
+    execFile(
+      pythonExe,
+      args,
+      {
+        maxBuffer: 1024 * 1024 * 10,
+        windowsHide: true,
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+      },
+      (err, stdout) => {
+        if (stdout) {
+          try {
+            return resolve(JSON.parse(stdout.trim()));
+          } catch (e) {
+            // salida no JSON: se informa abajo
+          }
         }
+        if (err && err.code === 'ENOENT') {
+          return resolve({
+            status: 'error',
+            code: 'PYTHON_MISSING',
+            message: 'Python no está disponible. Ejecuta el instalador con soporte de subtítulos IA (--with-ai / -WithAI).'
+          });
+        }
+        resolve({
+          status: 'error',
+          message: err ? err.message : 'Error al transcribir el audio con Whisper.'
+        });
       }
-      resolve({
-        status: 'error',
-        message: err ? err.message : 'Error al transcribir el audio con Whisper.'
-      });
-    });
+    );
   });
 });
 
 // IPC: Exportación de video nativa ultrarrápida con FFmpeg
-// Módulo ES compartido con la interfaz (filtros y transiciones)
 let effectsModulePromise = null;
 function loadEffects() {
   if (!effectsModulePromise) {
@@ -454,11 +650,22 @@ function loadEffects() {
   return effectsModulePromise;
 }
 
-handle('export:start', async (event, options) => {
+handle('export:start', async (_event, options) => {
   const outputPath = options?.outputPath;
-  if (typeof outputPath !== 'string' || !path.isAbsolute(outputPath) || !/\.mp4$/i.test(outputPath)) {
+  if (
+    typeof outputPath !== 'string' ||
+    outputPath.includes('\0') ||
+    !path.isAbsolute(outputPath) ||
+    !/\.mp4$/i.test(outputPath)
+  ) {
     throw new Error('Ruta de exportación no válida (debe ser un archivo .mp4 absoluto).');
   }
+
+  const parentDir = path.dirname(outputPath);
+  if (!fs.existsSync(parentDir) || !fs.statSync(parentDir).isDirectory()) {
+    throw new Error('La carpeta de destino no existe.');
+  }
+
   const effects = await loadEffects();
   return new Promise((resolve, reject) => {
     try {
@@ -470,15 +677,21 @@ handle('export:start', async (event, options) => {
       currentExportSession = exportProjectNatively(
         options,
         (progress) => {
-          if (mainWindow) mainWindow.webContents.send('export:progress', progress);
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('export:progress', progress);
+          }
         },
-        (outputPath) => {
-          if (mainWindow) mainWindow.webContents.send('export:completed', outputPath);
+        (finalPath) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('export:completed', finalPath);
+          }
           currentExportSession = null;
-          resolve({ status: 'completed', outputPath });
+          resolve({ status: 'completed', outputPath: finalPath });
         },
         (error) => {
-          if (mainWindow) mainWindow.webContents.send('export:error', error.message);
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('export:error', error.message);
+          }
           currentExportSession = null;
           reject(error);
         },
@@ -490,9 +703,6 @@ handle('export:start', async (event, options) => {
   });
 });
 
-handle('export:frame', async () => true);
-handle('export:finish', async () => true);
-
 handle('export:cancel', async () => {
   if (currentExportSession) {
     currentExportSession.cancel();
@@ -501,13 +711,31 @@ handle('export:cancel', async () => {
   return true;
 });
 
-handle('shell:showItemInFolder', (event, filePath) => {
-  if (!isExistingFile(filePath)) return false;
-  shell.showItemInFolder(filePath);
+handle('shell:showItemInFolder', (_event, filePath) => {
+  const validPath = resolveAllowedMediaFile(filePath);
+  if (!validPath) return false;
+  shell.showItemInFolder(validPath);
   return true;
 });
 
 // IPC: Información de aceleración por GPU
 handle('system:getGpuInfo', async () => {
   return detectGpuEncoder();
+});
+
+// IPC: Diagnóstico rápido de dependencias del sistema
+handle('system:checkDependencies', async () => {
+  const { pythonExe, isVenv } = resolvePythonRuntime();
+  const [ffmpegOk, ffprobeOk, pythonOk] = await Promise.all([
+    checkBinary('ffmpeg', ['-version']),
+    checkBinary('ffprobe', ['-version']),
+    checkBinary(pythonExe, ['--version'])
+  ]);
+  return {
+    platform: process.platform,
+    ffmpeg: ffmpegOk,
+    ffprobe: ffprobeOk,
+    python: pythonOk,
+    pythonVenv: isVenv
+  };
 });
