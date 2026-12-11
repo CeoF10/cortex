@@ -1,34 +1,43 @@
 /**
  * Convierte cualquier ruta local (Linux o Windows) o URL heredada (file://, media:///)
- * al esquema seguro y multiplataforma media://local/?path=...
+ * al servidor local de streaming HTTP Range de Cortex (en Tauri) o al esquema media://local/?path=...
  */
-function isTauriWindows() {
-  return (
-    typeof window !== 'undefined' &&
-    '__TAURI_INTERNALS__' in window &&
-    typeof navigator !== 'undefined' &&
-    /Win/i.test(navigator.platform || navigator.userAgent || '')
-  );
+let runtimeServerConfig = null;
+
+export function setMediaServerConfig(config) {
+  if (config && typeof config.baseUrl === 'string' && typeof config.token === 'string') {
+    runtimeServerConfig = { baseUrl: config.baseUrl, token: config.token };
+  }
 }
 
 export function toMediaUrl(filePath) {
   if (!filePath || typeof filePath !== 'string') return '';
   const encoded = encodeURIComponent(filePath);
-  if (isTauriWindows()) {
-    return `http://media.localhost/?path=${encoded}`;
+  if (runtimeServerConfig) {
+    return `${runtimeServerConfig.baseUrl}?token=${encodeURIComponent(runtimeServerConfig.token)}&path=${encoded}`;
   }
   return `media://local/?path=${encoded}`;
 }
 
 export function normalizeMediaUrl(url, filePath) {
-  // Si tenemos la ruta local absoluta, siempre usar el esquema seguro media://
+  // Si tenemos la ruta local absoluta, siempre generar la URL activa de streaming
   if (filePath && typeof filePath === 'string') {
     const isAbs = filePath.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(filePath) || filePath.startsWith('\\\\');
     if (isAbs) return toMediaUrl(filePath);
   }
 
   if (url && typeof url === 'string') {
-    if (url.startsWith('media://local/?path=')) return url;
+    // Re-vincular URLs guardadas de sesiones anteriores (media://local/?path=... o http://127.0.0.1:.../media?path=...)
+    if (url.startsWith('media://local/?') || /^http:\/\/127\.0\.0\.1:\d+\/media\?/.test(url)) {
+      try {
+        const parsed = new URL(url);
+        const extracted = parsed.searchParams.get('path');
+        if (extracted) return toMediaUrl(extracted);
+      } catch {
+        return url;
+      }
+      return url;
+    }
 
     if (url.startsWith('media://')) {
       const raw = url.replace(/^media:\/\//, '');
@@ -38,7 +47,7 @@ export function normalizeMediaUrl(url, filePath) {
           decoded = '/' + decoded;
         }
         return toMediaUrl(decoded);
-      } catch (e) {
+      } catch {
         return url;
       }
     }
@@ -49,7 +58,7 @@ export function normalizeMediaUrl(url, filePath) {
         let decoded = decodeURIComponent(parsed.pathname);
         if (/^\/[a-zA-Z]:\//.test(decoded)) decoded = decoded.slice(1);
         return toMediaUrl(decoded);
-      } catch (e) {
+      } catch {
         return url;
       }
     }

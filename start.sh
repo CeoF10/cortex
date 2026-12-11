@@ -14,11 +14,6 @@ notify() {
   fi
 }
 
-# Evitar pantalla negra de WebKitGTK en Wayland con GPU NVIDIA/híbrida
-if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${WEBKIT_DISABLE_DMABUF_RENDERER:-}" ]; then
-  export WEBKIT_DISABLE_DMABUF_RENDERER=1
-fi
-
 # Compilar interfaz si falta dist/
 if [ ! -f "$DIR/dist/index.html" ]; then
   notify "Compilando interfaz de Cortex…"

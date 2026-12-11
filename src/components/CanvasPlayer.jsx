@@ -72,16 +72,19 @@ export default function CanvasPlayer({
   }, [tracks]);
 
   const getCanvasDimensions = useCallback(() => {
+    // En vista acoplada usar 720p (2.25x más rápido en WebKitGTK) y 1080p en pantalla completa;
+    // la exportación final con FFmpeg siempre usa la resolución elegida (1080p/720p).
+    const full = isFullView;
     switch (aspectRatio) {
       case '9:16':
-        return { width: 1080, height: 1920 };
+        return full ? { width: 1080, height: 1920 } : { width: 720, height: 1280 };
       case '1:1':
-        return { width: 1080, height: 1080 };
+        return full ? { width: 1080, height: 1080 } : { width: 720, height: 720 };
       case '16:9':
       default:
-        return { width: 1920, height: 1080 };
+        return full ? { width: 1920, height: 1080 } : { width: 1280, height: 720 };
     }
-  }, [aspectRatio]);
+  }, [aspectRatio, isFullView]);
 
   // Carga y precalentamiento de elementos multimedia
   useEffect(() => {
@@ -98,6 +101,7 @@ export default function CanvasPlayer({
         if (clip.type === 'video') {
           const v = document.createElement('video');
           v.crossOrigin = 'anonymous';
+          v.playsInline = true;
           v.src = src;
           v.preload = 'auto';
           v.muted = isMutedRef.current;
@@ -112,6 +116,7 @@ export default function CanvasPlayer({
             if (v.paused) renderFrameRef.current?.();
           };
           v.addEventListener('loadeddata', repaintIfPaused);
+          v.addEventListener('canplay', repaintIfPaused);
           v.addEventListener('seeked', repaintIfPaused);
           map.set(clip.id, v);
           map.set(src, v);
@@ -270,7 +275,10 @@ export default function CanvasPlayer({
     if (useLayer) target.clearRect(0, 0, width, height);
 
     target.save();
-    target.filter = buildCssFilter(params);
+    const cssFilter = buildCssFilter(params);
+    if (cssFilter !== 'none') {
+      target.filter = cssFilter;
+    }
     const userScale = clip.scale !== undefined ? clip.scale : 1;
     const userPosX = clip.posX !== undefined ? (width * clip.posX) / 100 : 0;
     const userPosY = clip.posY !== undefined ? (height * clip.posY) / 100 : 0;

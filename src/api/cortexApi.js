@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open, save } from '@tauri-apps/plugin-dialog';
+import { setMediaServerConfig } from '../utils/mediaUrl.js';
 
 const VIDEO_EXTS = ['mp4', 'mov', 'webm', 'mkv', 'avi'];
 const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'gif'];
@@ -117,9 +118,17 @@ export function createTauriCortexAPI() {
   };
 }
 
-export function initCortexAPI() {
+export async function initCortexAPI() {
   if (typeof window === 'undefined') return;
-  if (!window.cortexAPI && isTauriRuntime()) {
-    window.cortexAPI = createTauriCortexAPI();
+  if (isTauriRuntime()) {
+    if (!window.cortexAPI) {
+      window.cortexAPI = createTauriCortexAPI();
+    }
+    try {
+      const cfg = await invoke('get_media_server_config');
+      setMediaServerConfig(cfg);
+    } catch (err) {
+      console.error('No se pudo obtener la configuración del servidor multimedia:', err);
+    }
   }
 }

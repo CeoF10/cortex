@@ -1,6 +1,7 @@
 pub mod effects;
 pub mod ffmpeg_export;
 pub mod media;
+pub mod media_server;
 pub mod security;
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,7 @@ use crate::media::{
     extract_waveform as extract_waveform_impl, handle_media_protocol,
     probe_metadata as probe_metadata_impl, MediaFileDescriptor, MediaMetadata,
 };
+use crate::media_server::{start_media_server, MediaServerConfig};
 use crate::security::{hidden_command, resolve_allowed_media_file};
 
 #[derive(Debug, Clone, Serialize)]
@@ -322,6 +324,11 @@ fn open_in_folder(file_path: String) -> bool {
 }
 
 #[tauri::command]
+fn get_media_server_config(state: State<'_, MediaServerConfig>) -> MediaServerConfig {
+    state.inner().clone()
+}
+
+#[tauri::command]
 fn set_window_fullscreen(window: Window, fullscreen: bool) -> Result<(), String> {
     window
         .set_fullscreen(fullscreen)
@@ -337,10 +344,12 @@ fn is_window_fullscreen(window: Window) -> bool {
 pub fn run() {
     let export_state = Arc::new(ActiveExportState::new());
     let export_state_for_exit = Arc::clone(&export_state);
+    let media_server_cfg = start_media_server();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(export_state)
+        .manage(media_server_cfg)
         .register_asynchronous_uri_scheme_protocol("media", |_ctx, request, responder| {
             std::thread::spawn(move || {
                 responder.respond(handle_media_protocol(request));
@@ -357,6 +366,7 @@ pub fn run() {
             get_gpu_info,
             check_dependencies,
             open_in_folder,
+            get_media_server_config,
             set_window_fullscreen,
             is_window_fullscreen
         ])
