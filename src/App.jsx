@@ -49,22 +49,27 @@ export function sanitizeProject(p) {
     }))
   }));
 
-  // Si alguna pista contiene tanto videos como imágenes, separar las imágenes en su propia pista de superposición
+  // Si alguna pista mezcla videos con imágenes o subtítulos, separarlos en sus propias pistas dedicadas
   const newTracks = [];
   const extractedImages = [];
+  const extractedSubtitles = [];
 
   rawTracks.forEach((t) => {
     const hasVideo = t.clips.some((c) => c.type === 'video');
     const hasImage = t.clips.some((c) => c.type === 'image');
+    const hasNonSubMedia = t.clips.some((c) => !(c.type === 'text' && c.isSubtitle));
+    const hasSubtitles = t.clips.some((c) => c.type === 'text' && c.isSubtitle);
 
+    let remainingClips = t.clips;
     if (hasVideo && hasImage) {
-      const remainingClips = t.clips.filter((c) => c.type !== 'image');
-      const imgClips = t.clips.filter((c) => c.type === 'image');
-      newTracks.push({ ...t, clips: remainingClips });
-      extractedImages.push(...imgClips);
-    } else {
-      newTracks.push(t);
+      extractedImages.push(...remainingClips.filter((c) => c.type === 'image'));
+      remainingClips = remainingClips.filter((c) => c.type !== 'image');
     }
+    if (hasNonSubMedia && hasSubtitles) {
+      extractedSubtitles.push(...remainingClips.filter((c) => c.type === 'text' && c.isSubtitle));
+      remainingClips = remainingClips.filter((c) => !(c.type === 'text' && c.isSubtitle));
+    }
+    newTracks.push(remainingClips === t.clips ? t : { ...t, clips: remainingClips });
   });
 
   if (extractedImages.length > 0) {
@@ -75,6 +80,25 @@ export function sanitizeProject(p) {
       hidden: false,
       clips: extractedImages
     });
+  }
+
+  if (extractedSubtitles.length > 0) {
+    const emptyIdx = newTracks.findIndex((t, idx) => idx > 0 && t.clips.length === 0);
+    if (emptyIdx !== -1) {
+      newTracks[emptyIdx] = {
+        ...newTracks[emptyIdx],
+        name: 'Subtítulos',
+        clips: extractedSubtitles
+      };
+    } else {
+      newTracks.push({
+        id: 'track_' + Date.now() + '_subs',
+        name: 'Subtítulos',
+        muted: false,
+        hidden: false,
+        clips: extractedSubtitles
+      });
+    }
   }
 
   // Asegurar al menos 2 pistas para comodidad visual
@@ -619,9 +643,35 @@ export default function App() {
     const duration = 3.0;
 
     updateTracks((prevTracks) => {
-      const explicitIdx = targetTrackId ? prevTracks.findIndex((t) => t.id === targetTrackId) : -1;
-      const targetIdx = explicitIdx !== -1 ? explicitIdx : 0;
-      const targetTrack = prevTracks[targetIdx];
+      const workingTracks = [...prevTracks];
+      let targetIdx = targetTrackId ? workingTracks.findIndex((t) => t.id === targetTrackId) : -1;
+
+      if (targetIdx === -1) {
+        // Evitar encimar textos sobre pistas de video/audio: preferir pista de texto, pista vacía o crear una nueva
+        targetIdx = workingTracks.findIndex(
+          (t) =>
+            t.clips.length > 0 &&
+            t.clips.every((c) => c.type === 'text' && !c.isSubtitle)
+        );
+      }
+      if (targetIdx === -1) {
+        targetIdx = workingTracks.findIndex((t, idx) => idx > 0 && t.clips.length === 0);
+      }
+      if (targetIdx === -1 && workingTracks.length > 0 && workingTracks[0].clips.length === 0) {
+        targetIdx = 0;
+      }
+      if (targetIdx === -1) {
+        workingTracks.push({
+          id: 'track_' + Date.now() + '_text',
+          name: 'Texto',
+          muted: false,
+          hidden: false,
+          clips: []
+        });
+        targetIdx = workingTracks.length - 1;
+      }
+
+      const targetTrack = workingTracks[targetIdx];
       if (!hasExplicitStart && targetTrack && targetTrack.clips.length > 0) {
         for (const c of targetTrack.clips) {
           const cEnd = c.start + c.duration;
@@ -650,10 +700,7 @@ export default function App() {
 
       setSelectedClipId(newText.id);
 
-      if (prevTracks.length === 0) {
-        return [{ id: 'track_1', name: 'Pista 1', clips: [newText] }];
-      }
-      return prevTracks.map((t, idx) => {
+      return workingTracks.map((t, idx) => {
         if (idx === targetIdx) {
           return { ...t, clips: [...t.clips, newText] };
         }
@@ -785,14 +832,43 @@ export default function App() {
       uppercase: activeTheme.uppercase !== undefined ? activeTheme.uppercase : true
     }));
 
-    // Insertar en la primera pista
+    // Colocar siempre los subtítulos en su propia pista independiente (nunca mezclados sobre el video/audio)
     updateTracks((prevTracks) => {
-      if (prevTracks.length === 0) {
-        return [{ id: 'track_1', name: 'Pista 1', clips: universalSubClips }];
+      const workingTracks = [...prevTracks];
+
+      // 1. Reutilizar una pista dedicada exclusivamente a subtítulos si ya existe
+      let subTrackIdx = workingTracks.findIndex(
+        (t) =>
+          (t.clips.length > 0 && t.clips.every((c) => c.type === 'text' && c.isSubtitle)) ||
+          (t.clips.length === 0 && (t.name || '').toLowerCase().includes('subt'))
+      );
+
+      // 2. Si no existe, usar la primera pista vacía que no sea la Pista 1 principal
+      if (subTrackIdx === -1) {
+        subTrackIdx = workingTracks.findIndex((t, idx) => idx > 0 && t.clips.length === 0);
       }
-      return prevTracks.map((t, idx) => {
-        if (idx === 0) {
-          return { ...t, clips: [...t.clips, ...universalSubClips] };
+
+      // 3. Si todas las pistas tienen contenido, crear una nueva pista dedicada para Subtítulos
+      if (subTrackIdx === -1) {
+        return [
+          ...workingTracks,
+          {
+            id: `track_${Date.now()}_subs`,
+            name: 'Subtítulos',
+            muted: false,
+            hidden: false,
+            clips: universalSubClips
+          }
+        ];
+      }
+
+      return workingTracks.map((t, idx) => {
+        if (idx === subTrackIdx) {
+          return {
+            ...t,
+            name: t.name && t.name.toLowerCase().includes('subt') ? t.name : 'Subtítulos',
+            clips: [...t.clips, ...universalSubClips]
+          };
         }
         return t;
       });
@@ -801,15 +877,34 @@ export default function App() {
     setActiveTab('subtitles');
   }, [activeThemeId, activeBgMode, updateTracks]);
 
-  // Subtítulos activos
+  // Subtítulos activos ordenados por tiempo de inicio para búsqueda binaria O(log N) en cada frame
   const allSubtitles = useMemo(() => {
-    return tracks.flatMap((t) => t.clips.filter((c) => c.type === 'text' && c.isSubtitle));
+    const subs = tracks.flatMap((t) => t.clips.filter((c) => c.type === 'text' && c.isSubtitle));
+    subs.sort((a, b) => a.start - b.start);
+    return subs;
   }, [tracks]);
 
   // Solo el id del subtítulo activo llega al panel lateral, así no se re-renderiza en cada frame
   const activeSubtitleId = useMemo(() => {
-    const active = allSubtitles.find((sub) => currentTime >= sub.start && currentTime <= sub.start + sub.duration);
-    return active ? active.id : null;
+    let lo = 0;
+    let hi = allSubtitles.length - 1;
+    let candidate = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (allSubtitles[mid].start <= currentTime) {
+        candidate = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (candidate !== -1) {
+      const sub = allSubtitles[candidate];
+      if (currentTime >= sub.start && currentTime <= sub.start + sub.duration) {
+        return sub.id;
+      }
+    }
+    return null;
   }, [allSubtitles, currentTime]);
 
   const handleSelectSubtitle = useCallback((sub) => {
@@ -924,25 +1019,42 @@ export default function App() {
   }, [updateTracks]);
 
   // --- Transiciones ---
+  // Precalcular pares visuales adyacentes SOLO cuando cambian las pistas (evita O(N²) en cada tick de reproducción)
+  const adjacentVisualCuts = useMemo(() => {
+    const cuts = [];
+    tracks.forEach((track) => {
+      const visual = track.clips.filter(isTransitionableClip);
+      if (visual.length < 2) return;
+      visual.sort((a, b) => a.start - b.start);
+      for (let i = 1; i < visual.length; i++) {
+        const prev = visual[i - 1];
+        const clip = visual[i];
+        if (Math.abs((prev.start + prev.duration) - clip.start) <= 0.05) {
+          cuts.push({ clip, prev });
+        }
+      }
+    });
+    return cuts;
+  }, [tracks]);
+
   // Destino: el clip seleccionado si tiene un clip anterior pegado en su pista; si no,
   // el corte entre clips visuales más cercano al cabezal (a menos de 1 s).
   const transitionTarget = useMemo(() => {
-    if (selectedClip) {
+    if (selectedClip && isTransitionableClip(selectedClip)) {
       const track = tracks.find((t) => t.clips.some((c) => c.id === selectedClip.id));
       const prev = track ? findPreviousAdjacentClip(track, selectedClip) : null;
       if (prev) return { clip: selectedClip, prev };
     }
     let best = null;
-    tracks.forEach((track) => {
-      track.clips.forEach((clip) => {
-        const prev = findPreviousAdjacentClip(track, clip);
-        if (!prev) return;
-        const dist = Math.abs(clip.start - currentTime);
-        if (dist < 1 && (!best || dist < best.dist)) best = { clip, prev, dist };
-      });
-    });
+    for (let i = 0; i < adjacentVisualCuts.length; i++) {
+      const entry = adjacentVisualCuts[i];
+      const dist = Math.abs(entry.clip.start - currentTime);
+      if (dist < 1 && (!best || dist < best.dist)) {
+        best = { clip: entry.clip, prev: entry.prev, dist };
+      }
+    }
     return best ? { clip: best.clip, prev: best.prev } : null;
-  }, [tracks, selectedClip, currentTime]);
+  }, [tracks, selectedClip, adjacentVisualCuts, currentTime]);
 
   // Solo cambia de identidad cuando cambia el destino, no con cada frame del cabezal
   const transitionTargetKey = transitionTarget ? `${transitionTarget.prev.id}>${transitionTarget.clip.id}` : '';

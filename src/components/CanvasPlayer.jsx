@@ -28,6 +28,7 @@ export default function CanvasPlayer({
   onUpdateClipDuration
 }) {
   const containerRef = useRef(null);
+  const videoLayerRef = useRef(null);
   const internalCanvasRef = useRef(null);
   const overlayCanvasRef = useRef(null);
   const activeCanvas = canvasRef || internalCanvasRef;
@@ -40,7 +41,9 @@ export default function CanvasPlayer({
   // Pool de elementos multimedia (almacenados por clip.id y por url)
   const mediaElementsRef = useRef(new Map());
   const renderFrameRef = useRef(null);
+  const hadMainCanvasContentRef = useRef(false);
   const hadOverlayTextRef = useRef(false);
+  const lastOverlaySigRef = useRef('');
 
   // Ref que mantiene la posición exacta de tiempo sin provocar re-renders del bucle
   // Durante la reproducción el bucle es la fuente de verdad: sincronizar desde props solo en pausa
@@ -104,13 +107,25 @@ export default function CanvasPlayer({
           v.src = src;
           v.preload = 'auto';
           v.muted = isMutedRef.current;
+          // Renderizado GPU zero-copy directamente en el compositor (evita ctx.drawImage 1920x1080 en CPU/Cairo)
+          v.style.position = 'absolute';
+          v.style.inset = '0';
+          v.style.width = '100%';
+          v.style.height = '100%';
+          v.style.objectFit = 'contain';
+          v.style.pointerEvents = 'none';
+          v.style.display = 'none';
+          v.style.transformOrigin = 'center center';
+          v.style.willChange = 'transform, opacity';
+          if (videoLayerRef.current) {
+            videoLayerRef.current.appendChild(v);
+          }
           v.onloadedmetadata = () => {
             if (v.duration && isFinite(v.duration) && onUpdateClipDuration) {
               onUpdateClipDuration(clip.id, v.duration);
             }
           };
-          // En pausa el canvas solo se repinta al mover el cabezal: repintar cuando el frame
-          // pedido ya está decodificado (al cargar o tras un seek), si no se queda en negro.
+          // En pausa el canvas/video se sincroniza cuando el frame pedido ya está decodificado
           const repaintIfPaused = () => {
             if (v.paused) renderFrameRef.current?.();
           };
@@ -154,15 +169,30 @@ export default function CanvasPlayer({
             renderFrameRef.current?.();
           }
         }
+      } else if (clip.type === 'video') {
+        const existingV = map.get(clip.id);
+        if (existingV && videoLayerRef.current && existingV.parentNode !== videoLayerRef.current) {
+          videoLayerRef.current.appendChild(existingV);
+        }
       }
     });
 
-    // Limpiar clips obsoletos para no acumular memoria
+    // Limpiar clips obsoletos para no acumular memoria ni nodos <video> huérfanos en el DOM
+    const removedEls = new Set();
     for (const [key, el] of map.entries()) {
       if (!activeKeys.has(key)) {
-        if (el && typeof el.pause === 'function') el.pause();
         map.delete(key);
+        if (el) removedEls.add(el);
       }
+    }
+    if (removedEls.size > 0) {
+      const stillReferenced = new Set(map.values());
+      removedEls.forEach((el) => {
+        if (!stillReferenced.has(el)) {
+          if (typeof el.pause === 'function') el.pause();
+          if (el.parentNode) el.parentNode.removeChild(el);
+        }
+      });
     }
   }, [allClips, onUpdateClipDuration]);
 
@@ -309,138 +339,253 @@ export default function CanvasPlayer({
     if (useLayer) ctx.drawImage(target.canvas, 0, 0);
   }, []);
 
-  // Render loop del Canvas (recibe tiempo opcional para renderizar con precisión atómica)
+  // Render loop híbrido GPU: videos normales se componen directo por hardware en DOM (cero drawImage CPU),
+  // mientras transiciones, imágenes, viñetas y subtítulos se pintan bajo demanda en Canvas.
   const renderFrame = useCallback((timeOverride = null) => {
     const time = timeOverride !== null ? timeOverride : currentTimeRef.current;
     const canvas = activeCanvas.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true }) || canvas.getContext('2d');
+    const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     const { width, height } = getCanvasDimensions();
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-    }
 
-    ctx.fillStyle = '#0a0a0c';
-    ctx.fillRect(0, 0, width, height);
-
-    // 1. Pistas visuales (videos e imágenes) con filtros, viñeta y transiciones
+    // 1. Clasificar pistas visuales activas (videos, imágenes, transiciones) y capas de filtro
     const items = [];
     const activeFilterClips = [];
-    tracks.forEach((track, trackIndex) => {
-      if (track.hidden) return;
-      const inTransition = new Set();
-      (transitionsByTrack.get(track.id) || []).forEach((tr) => {
-        const half = tr.duration / 2;
-        if (time >= tr.cut - half && time < tr.cut + half) {
-          inTransition.add(tr.from.id);
-          inTransition.add(tr.to.id);
-          items.push({ tr, trackIndex, type: tr.to.type });
+    const activeTexts = [];
+    for (let trackIndex = 0; trackIndex < tracks.length; trackIndex++) {
+      const track = tracks[trackIndex];
+      if (track.hidden) continue;
+      let inTransition = null;
+      const trackTrans = transitionsByTrack.get(track.id);
+      if (trackTrans && trackTrans.length > 0) {
+        for (let ti = 0; ti < trackTrans.length; ti++) {
+          const tr = trackTrans[ti];
+          const half = tr.duration / 2;
+          if (time >= tr.cut - half && time < tr.cut + half) {
+            if (!inTransition) inTransition = new Set();
+            inTransition.add(tr.from.id);
+            inTransition.add(tr.to.id);
+            items.push({ tr, trackIndex, type: tr.to.type });
+          }
         }
-      });
-      track.clips.forEach((clip) => {
-        if (
-          clip.type === 'filter' &&
-          time >= clip.start &&
-          time < clip.start + clip.duration
-        ) {
+      }
+      const clips = track.clips;
+      for (let ci = 0; ci < clips.length; ci++) {
+        const clip = clips[ci];
+        if (time < clip.start || time >= clip.start + clip.duration) continue;
+        if (clip.type === 'filter') {
           activeFilterClips.push(clip);
-        } else if (
-          (clip.type === 'video' || clip.type === 'image') &&
-          !inTransition.has(clip.id) &&
-          time >= clip.start &&
-          time < clip.start + clip.duration
-        ) {
+        } else if (clip.type === 'text') {
+          activeTexts.push(clip);
+        } else if ((clip.type === 'video' || clip.type === 'image') && (!inTransition || !inTransition.has(clip.id))) {
           items.push({ clip, trackIndex, type: clip.type });
         }
-      });
-    });
+      }
+    }
 
     // Orden jerárquico de capas: videos de fondo primero, imágenes (logos, stickers) encima;
     // a igualdad de tipo, la pista de mayor índice va encima.
-    items.sort((a, b) => {
-      if (a.type === 'video' && b.type === 'image') return -1;
-      if (a.type === 'image' && b.type === 'video') return 1;
-      return a.trackIndex - b.trackIndex;
-    });
+    if (items.length > 1) {
+      items.sort((a, b) => {
+        if (a.type === 'video' && b.type === 'image') return -1;
+        if (a.type === 'image' && b.type === 'video') return 1;
+        return a.trackIndex - b.trackIndex;
+      });
+    }
+
+    // 1a. Separar videos que pueden reproducirse en capa DOM GPU zero-copy vs elementos que requieren Canvas
+    const map = mediaElementsRef.current;
+    const videoLayer = videoLayerRef.current;
+    const visibleVideoEls = new Set();
+    const canvasItems = [];
+
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.clip && item.clip.type === 'video' && videoLayer) {
+        const clip = item.clip;
+        const params = getClipFilterParams(clip);
+        const videoEl = map.get(clip.id) || map.get(normalizeMediaUrl(clip.url, clip.path));
+        if (videoEl && params.vignette <= 0.001) {
+          if (videoEl.parentNode !== videoLayer) {
+            videoLayer.appendChild(videoEl);
+          }
+          visibleVideoEls.add(videoEl);
+
+          const relTime = time - clip.start;
+          const anim = calculateClipAnimation(clip, relTime, clip.duration, width, height);
+          params.brightness *= anim.brightness;
+          const finalAlpha = Math.max(0, Math.min(1, (clip.opacity ?? 1) * anim.opacity));
+          const userScale = clip.scale !== undefined ? clip.scale : 1;
+          const finalScale = anim.scale * userScale;
+          const txPct = (clip.posX || 0) + (anim.translateX / width) * 100;
+          const tyPct = (clip.posY || 0) + (anim.translateY / height) * 100;
+
+          const nextDisplay = 'block';
+          const nextZ = String(item.trackIndex + 1);
+          const nextOpacity = finalAlpha.toFixed(3);
+          const nextTransform =
+            Math.abs(txPct) < 0.001 &&
+            Math.abs(tyPct) < 0.001 &&
+            Math.abs(anim.rotate) < 0.0001 &&
+            Math.abs(finalScale - 1) < 0.0001
+              ? 'none'
+              : `translate3d(${txPct.toFixed(3)}%, ${tyPct.toFixed(3)}%, 0) rotate(${anim.rotate.toFixed(4)}rad) scale(${finalScale.toFixed(4)})`;
+          const nextFilter = buildCssFilter(params);
+
+          if (videoEl.style.display !== nextDisplay) videoEl.style.display = nextDisplay;
+          if (videoEl.style.zIndex !== nextZ) videoEl.style.zIndex = nextZ;
+          if (videoEl.style.opacity !== nextOpacity) videoEl.style.opacity = nextOpacity;
+          if (videoEl.style.transform !== nextTransform) videoEl.style.transform = nextTransform;
+          if (videoEl.style.filter !== nextFilter) videoEl.style.filter = nextFilter;
+          continue;
+        }
+      }
+      canvasItems.push(item);
+    }
+
+    // Ocultar cualquier <video> que no esté visible en este frame (o que esté participando en una transición en Canvas)
+    if (videoLayer) {
+      const children = videoLayer.children;
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        if (!visibleVideoEls.has(child) && child.style.display !== 'none') {
+          child.style.display = 'none';
+        }
+      }
+    }
+
+    // 1b. Capas de filtro estilo CapCut (pistas de ajuste GPU-aceleradas sobre video + imágenes, sin tocar subtítulos)
+    const cssFilterStack = [];
+    const vignetteAmounts = [];
+    for (let i = 0; i < activeFilterClips.length; i++) {
+      const fp = getClipFilterParams(activeFilterClips[i]);
+      const css = buildCssFilter(fp);
+      if (css !== 'none') cssFilterStack.push(css);
+      if (fp.vignette > 0.001) vignetteAmounts.push(fp.vignette);
+    }
 
     const supportsCtxFilter = typeof ctx.filter === 'string';
-    const cssFilterStack = [];
+    const canvasNeedsDraw = canvasItems.length > 0 || vignetteAmounts.length > 0;
 
-    items.forEach((item) => {
-      if (item.clip) {
-        drawVisualClip(ctx, item.clip, time, width, height);
-        if (!supportsCtxFilter) {
-          const clipFilter = buildCssFilter(getClipFilterParams(item.clip));
-          if (clipFilter !== 'none') cssFilterStack.push(clipFilter);
+    if (!canvasNeedsDraw) {
+      if (hadMainCanvasContentRef.current) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        hadMainCanvasContentRef.current = false;
+      }
+    } else {
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+      ctx.clearRect(0, 0, width, height);
+
+      for (let i = 0; i < canvasItems.length; i++) {
+        const item = canvasItems[i];
+        if (item.clip) {
+          drawVisualClip(ctx, item.clip, time, width, height);
+          if (!supportsCtxFilter) {
+            const clipFilter = buildCssFilter(getClipFilterParams(item.clip));
+            if (clipFilter !== 'none') cssFilterStack.push(clipFilter);
+          }
+          continue;
         }
-        return;
+        // Transición: cada clip se pinta en su capa (el saliente congela su último frame
+        // y el entrante su primero, igual que el tpad=clone de la exportación)
+        const { from, to, cut, duration, type } = item.tr;
+        const layerA = getLayerCanvas('a', width, height);
+        const layerB = getLayerCanvas('b', width, height);
+        const actx = layerA.getContext('2d');
+        const bctx = layerB.getContext('2d');
+        actx.clearRect(0, 0, width, height);
+        bctx.clearRect(0, 0, width, height);
+        drawVisualClip(actx, from, Math.min(time, from.start + from.duration - 0.001), width, height);
+        drawVisualClip(bctx, to, Math.max(time, to.start), width, height);
+        const progress = (time - (cut - duration / 2)) / duration;
+        drawTransition(ctx, type, layerA, layerB, progress, width, height);
       }
-      // Transición: cada clip se pinta en su capa (el saliente congela su último frame
-      // y el entrante su primero, igual que el tpad=clone de la exportación)
-      const { from, to, cut, duration, type } = item.tr;
-      const layerA = getLayerCanvas('a', width, height);
-      const layerB = getLayerCanvas('b', width, height);
-      const actx = layerA.getContext('2d');
-      const bctx = layerB.getContext('2d');
-      actx.clearRect(0, 0, width, height);
-      bctx.clearRect(0, 0, width, height);
-      drawVisualClip(actx, from, Math.min(time, from.start + from.duration - 0.001), width, height);
-      drawVisualClip(bctx, to, Math.max(time, to.start), width, height);
-      const progress = (time - (cut - duration / 2)) / duration;
-      drawTransition(ctx, type, layerA, layerB, progress, width, height);
-    });
 
-    // 1b. Capas de filtro estilo CapCut (pistas de ajuste activas en este instante)
-    // Se aplican mediante CSS filter GPU-acelerado en el canvas visual (100% compatible con WebKitGTK/WebView2/Safari)
-    // y su viñeta se dibuja directamente sobre el cuadro de video (antes de textos/subtítulos).
-    activeFilterClips.forEach((fc) => {
-      const fp = getClipFilterParams(fc);
-      const css = buildCssFilter(fp);
-      if (css !== 'none') {
-        cssFilterStack.push(css);
-      }
-      if (fp.vignette > 0.001) {
+      for (let i = 0; i < vignetteAmounts.length; i++) {
+        const vAmt = vignetteAmounts[i];
         ctx.save();
         const radius = Math.hypot(width / 2, height / 2);
         const gradient = ctx.createRadialGradient(width / 2, height / 2, 0, width / 2, height / 2, radius);
-        for (let i = 0; i <= 10; i++) {
-          const r = i / 10;
-          gradient.addColorStop(r, `rgba(0,0,0,${vignetteDarkness(fp.vignette, r).toFixed(4)})`);
+        for (let s = 0; s <= 10; s++) {
+          const r = s / 10;
+          gradient.addColorStop(r, `rgba(0,0,0,${vignetteDarkness(vAmt, r).toFixed(4)})`);
         }
         ctx.fillStyle = gradient;
         ctx.fillRect(0, 0, width, height);
         ctx.restore();
       }
-    });
-
-    const nextCanvasFilter = cssFilterStack.length > 0 ? cssFilterStack.join(' ') : 'none';
-    if (canvas.style.filter !== nextCanvasFilter) {
-      canvas.style.filter = nextCanvasFilter;
+      hadMainCanvasContentRef.current = true;
     }
 
-    // 2. Renderizar Textos y Subtítulos en la capa superior (sin que los filtros de video los distorsionen)
-    const activeTexts = [];
-    for (let ti = 0; ti < tracks.length; ti++) {
-      const track = tracks[ti];
-      if (track.hidden) continue;
-      for (let ci = 0; ci < track.clips.length; ci++) {
-        const c = track.clips[ci];
-        if (c.type === 'text' && time >= c.start && time < c.start + c.duration) {
-          activeTexts.push(c);
-        }
-      }
+    const nextLayerFilter = cssFilterStack.length > 0 ? cssFilterStack.join(' ') : 'none';
+    if (videoLayer && videoLayer.style.filter !== nextLayerFilter) {
+      videoLayer.style.filter = nextLayerFilter;
+    }
+    if (canvas.style.filter !== nextLayerFilter) {
+      canvas.style.filter = nextLayerFilter;
     }
 
+    // 2. Renderizar Textos y Subtítulos en la capa superior (con caché de firma para evitar repintar 60 veces/s el mismo texto)
     const overlayCanvas = overlayCanvasRef.current;
     if (activeTexts.length === 0) {
       if (overlayCanvas && hadOverlayTextRef.current) {
         const octx = overlayCanvas.getContext('2d');
         if (octx) octx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
         hadOverlayTextRef.current = false;
+        lastOverlaySigRef.current = '';
       }
+      return;
+    }
+
+    // Calcular firma liviana del estado visible de subtítulos/textos en este frame
+    const preparedTexts = activeTexts.map((t) => {
+      const relTime = time - t.start;
+      const hasInAnim = t.animIn && t.animIn !== 'none' && relTime < (t.animInDuration || 0.6);
+      const hasOutAnim = t.animOut && t.animOut !== 'none' && (t.duration - relTime) < (t.animOutDuration || 0.6);
+      const useKaraoke = t.karaoke !== undefined ? t.karaoke : !!t.isSubtitle;
+      let activeWordIndex = -1;
+      let words = null;
+
+      if (useKaraoke) {
+        const rawWords = (t.words && Array.isArray(t.words) && t.words.length > 0)
+          ? t.words.map((w) => (typeof w === 'object' ? w.word : String(w)))
+          : (t.text || '').trim().split(/\s+/);
+        words = t.uppercase ? rawWords.map((w) => w.toUpperCase()) : rawWords;
+
+        if (t.words && Array.isArray(t.words) && t.words.length > 0) {
+          if (time <= t.words[0].end) {
+            activeWordIndex = 0;
+          } else if (time >= t.words[t.words.length - 1].start) {
+            activeWordIndex = t.words.length - 1;
+          } else {
+            for (let i = 0; i < t.words.length; i++) {
+              const w = t.words[i];
+              const nextW = t.words[i + 1];
+              if (time >= w.start && (!nextW || time < nextW.start)) {
+                activeWordIndex = i;
+                break;
+              }
+            }
+          }
+        }
+        if (activeWordIndex === -1 && words.length > 0) {
+          const progress = Math.max(0, Math.min(0.999, relTime / Math.max(0.1, t.duration)));
+          activeWordIndex = Math.floor(progress * words.length);
+        }
+      }
+
+      const animKey = (hasInAnim || hasOutAnim) ? Math.round(relTime * 60) : 's';
+      const sig = `${t.id}|${activeWordIndex}|${animKey}|${t.text || ''}|${t.fontSize || 42}|${t.fontFamily || ''}|${t.color || ''}|${t.highlightColor || ''}|${t.bgColor || ''}|${t.strokeColor || ''}|${t.strokeWidth || 0}|${t.positionY ?? 87}|${t.uppercase ? 1 : 0}|${useKaraoke ? 1 : 0}`;
+      return { t, relTime, useKaraoke, words, activeWordIndex, sig };
+    });
+
+    const overlaySig = `${width}x${height}::${preparedTexts.map((p) => p.sig).join(';')}`;
+    if (overlayCanvas && hadOverlayTextRef.current && overlaySig === lastOverlaySigRef.current) {
       return;
     }
 
@@ -455,11 +600,11 @@ export default function CanvasPlayer({
         octx.clearRect(0, 0, width, height);
         textCtx = octx;
         hadOverlayTextRef.current = true;
+        lastOverlaySigRef.current = overlaySig;
       }
     }
 
-    activeTexts.forEach((t) => {
-        const relTime = time - t.start;
+    preparedTexts.forEach(({ t, relTime, useKaraoke, words, activeWordIndex }) => {
         const anim = calculateClipAnimation(t, relTime, t.duration, width, height);
 
         textCtx.save();
@@ -479,36 +624,7 @@ export default function CanvasPlayer({
         const paddingX = 22 * (height / 1080);
         const paddingY = 12 * (height / 1080);
 
-        const useKaraoke = t.karaoke !== undefined ? t.karaoke : !!t.isSubtitle;
         if (useKaraoke) {
-          const rawWords = (t.words && Array.isArray(t.words) && t.words.length > 0)
-            ? t.words.map((w) => (typeof w === 'object' ? w.word : String(w)))
-            : (t.text || '').trim().split(/\s+/);
-
-          const words = t.uppercase ? rawWords.map((w) => w.toUpperCase()) : rawWords;
-
-          let activeWordIndex = -1;
-          if (t.words && Array.isArray(t.words) && t.words.length > 0) {
-            if (time <= t.words[0].end) {
-              activeWordIndex = 0;
-            } else if (time >= t.words[t.words.length - 1].start) {
-              activeWordIndex = t.words.length - 1;
-            } else {
-              for (let i = 0; i < t.words.length; i++) {
-                const w = t.words[i];
-                const nextW = t.words[i + 1];
-                if (time >= w.start && (!nextW || time < nextW.start)) {
-                  activeWordIndex = i;
-                  break;
-                }
-              }
-            }
-          }
-          if (activeWordIndex === -1 && words.length > 0) {
-            const progress = Math.max(0, Math.min(0.999, relTime / Math.max(0.1, t.duration)));
-            activeWordIndex = Math.floor(progress * words.length);
-          }
-
           const spaceWidth = textCtx.measureText(' ').width;
           const wordMetrics = words.map((w) => ({ word: w, width: textCtx.measureText(w).width }));
           const totalWidth = wordMetrics.reduce((sum, item) => sum + item.width, 0) + (words.length - 1) * spaceWidth;
@@ -590,6 +706,7 @@ export default function CanvasPlayer({
   useEffect(() => {
     if (typeof document !== 'undefined' && document.fonts?.ready) {
       document.fonts.ready.then(() => {
+        lastOverlaySigRef.current = '';
         renderFrame(currentTimeRef.current);
       });
     }
@@ -724,7 +841,7 @@ export default function CanvasPlayer({
       }
 
       currentTimeRef.current = curTime;
-      if (now - lastStateSync >= 33) {
+      if (now - lastStateSync >= 50) {
         lastStateSync = now;
         setCurrentTime(curTime);
       }
@@ -923,9 +1040,14 @@ export default function CanvasPlayer({
                 : 'min(100cqh, calc(100cqw * 9 / 16))'
           }}
         >
+          <div
+            ref={videoLayerRef}
+            className="absolute inset-0 w-full h-full overflow-hidden cursor-pointer"
+            onClick={() => setIsPlaying(!isPlaying)}
+          />
           <canvas
             ref={activeCanvas}
-            className="w-full h-full block cursor-pointer"
+            className="absolute inset-0 w-full h-full block cursor-pointer"
             onClick={() => setIsPlaying(!isPlaying)}
           />
           <canvas

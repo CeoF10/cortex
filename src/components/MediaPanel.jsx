@@ -20,6 +20,28 @@ import { FiltersTab, TransitionsTab } from './EffectsTabs';
 import { formatDuration } from '../utils/timeFormat';
 import { TEXT_PRESETS, SUBTITLE_THEMES, SUBTITLE_BG_MODES } from '../utils/presets';
 
+const SubtitleListRow = memo(function SubtitleListRow({ sub, isActive, onSelect }) {
+  return (
+    <div
+      onClick={() => onSelect(sub)}
+      style={{ contentVisibility: 'auto', containIntrinsicSize: '56px' }}
+      className={`p-2.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+        isActive
+          ? 'bg-purple-950/40 border-purple-500 text-white'
+          : 'bg-[#1c1c23] hover:bg-[#23232c] border-[#292934] text-gray-300'
+      }`}
+    >
+      <div className="flex items-center justify-between text-[10px] text-gray-400 mb-1 font-mono">
+        <span className="text-purple-400 font-semibold flex items-center space-x-1">
+          <Clock className="w-3 h-3" />
+          <span>{formatDuration(sub.start)} - {formatDuration(sub.start + sub.duration)}</span>
+        </span>
+      </div>
+      <p className="font-medium">{sub.text}</p>
+    </div>
+  );
+});
+
 function MediaPanel({
   activeTab,
   setActiveTab,
@@ -420,28 +442,14 @@ function MediaPanel({
                 </p>
               </div>
             ) : (
-              subtitles.map((sub) => {
-                const isActive = sub.id === activeSubtitleId;
-                return (
-                  <div
-                    key={sub.id}
-                    onClick={() => onSelectSubtitle(sub)}
-                    className={`p-2.5 rounded-lg border text-xs cursor-pointer transition-all ${
-                      isActive
-                        ? 'bg-purple-950/40 border-purple-500 text-white'
-                        : 'bg-[#1c1c23] hover:bg-[#23232c] border-[#292934] text-gray-300'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between text-[10px] text-gray-400 mb-1 font-mono">
-                      <span className="text-purple-400 font-semibold flex items-center space-x-1">
-                        <Clock className="w-3 h-3" />
-                        <span>{formatDuration(sub.start)} - {formatDuration(sub.start + sub.duration)}</span>
-                      </span>
-                    </div>
-                    <p className="font-medium">{sub.text}</p>
-                  </div>
-                );
-              })
+              subtitles.map((sub) => (
+                <SubtitleListRow
+                  key={sub.id}
+                  sub={sub}
+                  isActive={sub.id === activeSubtitleId}
+                  onSelect={onSelectSubtitle}
+                />
+              ))
             )}
           </div>
         </div>

@@ -1135,11 +1135,18 @@ export default function Timeline({
     window.addEventListener('mouseup', onMouseUp);
   }, [timelineHeight]);
 
-  // Clips que cruzan la aguja del cabezal en cualquier pista
-  const clipsUnderPlayhead = useMemo(() => {
-    return tracks.flatMap((t) =>
-      t.clips.filter((c) => currentTime >= c.start && currentTime <= c.start + c.duration)
-    );
+  // Comprobación O(1) en caso común: se detiene en el primer clip bajo el cabezal sin asignar arrays ni recorrer 400+ subtítulos
+  const hasClipUnderPlayhead = useMemo(() => {
+    for (let ti = 0; ti < tracks.length; ti++) {
+      const clips = tracks[ti].clips;
+      for (let ci = 0; ci < clips.length; ci++) {
+        const c = clips[ci];
+        if (currentTime >= c.start && currentTime <= c.start + c.duration) {
+          return true;
+        }
+      }
+    }
+    return false;
   }, [tracks, currentTime]);
 
   // Función inteligente para dividir cualquier clip (cortando texto y palabras si es subtítulo)
@@ -1497,7 +1504,7 @@ export default function Timeline({
           {/* Botón Dividir (corta clip seleccionado o lo que esté bajo el cabezal) */}
           <button
             onClick={() => handleSplit(false)}
-            disabled={!selectedClipId && clipsUnderPlayhead.length === 0}
+            disabled={!selectedClipId && !hasClipUnderPlayhead}
             title="Dividir clip en el cabezal (Ctrl+B)"
             className="flex items-center space-x-1.5 px-2.5 py-1 rounded bg-[#202027] hover:bg-cyan-500 hover:text-black text-gray-300 disabled:opacity-30 disabled:hover:bg-[#202027] disabled:hover:text-gray-300 text-xs font-medium transition-colors"
           >
@@ -1508,7 +1515,7 @@ export default function Timeline({
           {/* Botón Dividir Todo (corta todas las partes / pistas a la vez) */}
           <button
             onClick={() => handleSplit(true)}
-            disabled={clipsUnderPlayhead.length === 0}
+            disabled={!hasClipUnderPlayhead}
             title="Dividir todas las partes / pistas bajo el cabezal a la vez (Ctrl+Shift+B)"
             className="flex items-center space-x-1.5 px-2.5 py-1 rounded bg-[#202027] hover:bg-cyan-400 hover:text-black text-gray-300 disabled:opacity-30 disabled:hover:bg-[#202027] disabled:hover:text-gray-300 text-xs font-medium transition-colors"
           >
