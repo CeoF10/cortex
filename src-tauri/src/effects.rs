@@ -45,207 +45,216 @@ fn preset_params(id: &str) -> FilterParams {
     let mut p = FilterParams::default();
     match id {
         "vivid" => {
-            p.contrast = 1.15;
-            p.saturate = 1.45;
+            p.contrast = 1.14;
+            p.saturate = 1.38;
         }
         "hdr" => {
             p.brightness = 1.04;
-            p.contrast = 1.28;
-            p.saturate = 1.35;
+            p.contrast = 1.24;
+            p.saturate = 1.3;
         }
         "gaming" => {
             p.brightness = 1.03;
-            p.contrast = 1.24;
-            p.saturate = 1.65;
+            p.contrast = 1.2;
+            p.saturate = 1.52;
         }
         "tealorange" => {
-            p.contrast = 1.26;
-            p.saturate = 1.35;
-            p.sepia = 0.25;
-            p.hue = -14.0;
-            p.vignette = 0.35;
+            p.contrast = 1.22;
+            p.saturate = 1.26;
+            p.sepia = 0.16;
+            p.hue = -10.0;
+            p.vignette = 0.32;
         }
         "golden" => {
-            p.brightness = 1.08;
+            p.brightness = 1.06;
             p.contrast = 1.06;
-            p.saturate = 1.3;
-            p.sepia = 0.4;
-            p.hue = -10.0;
+            p.saturate = 1.24;
+            p.sepia = 0.28;
+            p.hue = -8.0;
         }
         "cyberpunk" => {
-            p.contrast = 1.32;
-            p.saturate = 1.9;
-            p.sepia = 0.2;
-            p.hue = 280.0;
-            p.vignette = 0.4;
-        }
-        "tokyo" => {
-            p.brightness = 0.94;
-            p.contrast = 1.3;
-            p.saturate = 1.45;
-            p.sepia = 0.25;
-            p.hue = 215.0;
-            p.vignette = 0.5;
-        }
-        "anime" => {
-            p.brightness = 1.1;
-            p.contrast = 1.16;
-            p.saturate = 1.55;
-        }
-        "darkmoody" => {
-            p.brightness = 0.86;
-            p.contrast = 1.38;
-            p.saturate = 0.68;
-            p.vignette = 0.62;
-        }
-        "horror" => {
-            p.brightness = 0.84;
-            p.contrast = 1.5;
-            p.saturate = 0.5;
-            p.sepia = 0.25;
-            p.hue = 75.0;
-            p.vignette = 0.7;
-        }
-        "polaroid" => {
-            p.brightness = 1.08;
-            p.contrast = 0.94;
-            p.saturate = 0.92;
-            p.sepia = 0.32;
-            p.vignette = 0.28;
-        }
-        "vhs" => {
-            p.brightness = 1.06;
-            p.contrast = 0.88;
-            p.saturate = 1.2;
-            p.sepia = 0.35;
-            p.hue = -18.0;
-            p.blur = 0.8;
-            p.vignette = 0.45;
-        }
-        "matte" => {
-            p.brightness = 1.08;
-            p.contrast = 0.84;
-            p.saturate = 0.82;
-        }
-        "emerald" => {
-            p.contrast = 1.15;
-            p.saturate = 1.35;
-            p.sepia = 0.22;
-            p.hue = 95.0;
-            p.vignette = 0.25;
-        }
-        "crimson" => {
             p.brightness = 0.96;
             p.contrast = 1.3;
             p.saturate = 1.55;
-            p.sepia = 0.3;
-            p.hue = -35.0;
+            p.hue = -26.0;
             p.vignette = 0.42;
         }
-        "warm" => {
+        "tokyo" => {
+            p.brightness = 0.92;
+            p.contrast = 1.28;
+            p.saturate = 1.22;
+            p.hue = 24.0;
+            p.vignette = 0.48;
+        }
+        "anime" => {
+            p.brightness = 1.08;
+            p.contrast = 1.14;
+            p.saturate = 1.48;
+        }
+        "darkmoody" => {
+            p.brightness = 0.86;
+            p.contrast = 1.36;
+            p.saturate = 0.68;
+            p.vignette = 0.6;
+        }
+        "horror" => {
+            p.brightness = 0.82;
+            p.contrast = 1.48;
+            p.saturate = 0.42;
+            p.sepia = 0.18;
+            p.hue = 18.0;
+            p.vignette = 0.7;
+        }
+        "polaroid" => {
+            p.brightness = 1.07;
+            p.contrast = 0.95;
+            p.saturate = 0.92;
+            p.sepia = 0.26;
+            p.vignette = 0.26;
+        }
+        "vhs" => {
             p.brightness = 1.05;
-            p.saturate = 1.25;
-            p.sepia = 0.35;
+            p.contrast = 0.9;
+            p.saturate = 1.12;
+            p.sepia = 0.28;
             p.hue = -12.0;
+            p.blur = 0.6;
+            p.vignette = 0.42;
+        }
+        "matte" => {
+            p.brightness = 1.08;
+            p.contrast = 0.85;
+            p.saturate = 0.84;
+        }
+        "emerald" => {
+            p.brightness = 0.98;
+            p.contrast = 1.16;
+            p.saturate = 1.18;
+            p.hue = 20.0;
+            p.vignette = 0.24;
+        }
+        "crimson" => {
+            p.brightness = 0.95;
+            p.contrast = 1.26;
+            p.saturate = 1.32;
+            p.sepia = 0.16;
+            p.hue = -22.0;
+            p.vignette = 0.38;
+        }
+        "warm" => {
+            p.brightness = 1.04;
+            p.contrast = 1.04;
+            p.saturate = 1.18;
+            p.sepia = 0.22;
+            p.hue = -8.0;
         }
         "cool" => {
-            p.contrast = 1.05;
-            p.saturate = 1.1;
-            p.sepia = 0.3;
-            p.hue = 170.0;
+            p.brightness = 1.02;
+            p.contrast = 1.08;
+            p.saturate = 0.92;
+            p.hue = 14.0;
         }
         "bw" => {
             p.grayscale = 1.0;
-            p.contrast = 1.1;
+            p.contrast = 1.12;
         }
         "noir" => {
             p.brightness = 0.9;
-            p.contrast = 1.5;
+            p.contrast = 1.48;
             p.grayscale = 1.0;
-            p.vignette = 0.6;
+            p.vignette = 0.58;
         }
         "sepia" => {
-            p.contrast = 1.05;
-            p.sepia = 0.85;
+            p.contrast = 1.06;
+            p.sepia = 0.82;
         }
         "vintage" => {
-            p.brightness = 1.05;
-            p.contrast = 0.9;
-            p.saturate = 0.8;
-            p.sepia = 0.45;
-            p.vignette = 0.5;
+            p.brightness = 1.04;
+            p.contrast = 0.92;
+            p.saturate = 0.82;
+            p.sepia = 0.36;
+            p.vignette = 0.44;
         }
         "cinema" => {
-            p.contrast = 1.2;
-            p.saturate = 1.15;
-            p.sepia = 0.2;
-            p.hue = -8.0;
-            p.vignette = 0.4;
+            p.contrast = 1.18;
+            p.saturate = 1.12;
+            p.sepia = 0.14;
+            p.hue = -6.0;
+            p.vignette = 0.36;
         }
         "faded" => {
             p.brightness = 1.1;
-            p.contrast = 0.8;
-            p.saturate = 0.75;
+            p.contrast = 0.82;
+            p.saturate = 0.76;
         }
         "dramatic" => {
-            p.brightness = 0.95;
-            p.contrast = 1.45;
-            p.saturate = 0.85;
-            p.vignette = 0.5;
+            p.brightness = 0.94;
+            p.contrast = 1.42;
+            p.saturate = 0.86;
+            p.vignette = 0.48;
         }
         "sunset" => {
-            p.brightness = 1.05;
-            p.saturate = 1.6;
-            p.sepia = 0.5;
-            p.hue = -25.0;
+            p.brightness = 1.04;
+            p.contrast = 1.12;
+            p.saturate = 1.38;
+            p.sepia = 0.3;
+            p.hue = -16.0;
         }
         "ocean" => {
-            p.saturate = 1.4;
-            p.sepia = 0.35;
-            p.hue = 190.0;
+            p.brightness = 0.98;
+            p.contrast = 1.14;
+            p.saturate = 1.18;
+            p.hue = 22.0;
+            p.vignette = 0.2;
         }
         "neon" => {
-            p.contrast = 1.25;
-            p.saturate = 2.0;
-            p.hue = 20.0;
+            p.brightness = 1.02;
+            p.contrast = 1.24;
+            p.saturate = 1.65;
+            p.hue = -14.0;
         }
         "pastel" => {
-            p.brightness = 1.15;
-            p.contrast = 0.85;
-            p.saturate = 0.65;
+            p.brightness = 1.12;
+            p.contrast = 0.88;
+            p.saturate = 0.72;
         }
         "retro80" => {
-            p.contrast = 1.1;
-            p.saturate = 1.5;
-            p.sepia = 0.3;
-            p.hue = 290.0;
+            p.brightness = 1.03;
+            p.contrast = 1.16;
+            p.saturate = 1.38;
+            p.sepia = 0.18;
+            p.hue = -24.0;
+            p.vignette = 0.32;
         }
         "forest" => {
-            p.saturate = 1.2;
-            p.sepia = 0.3;
-            p.hue = 60.0;
+            p.brightness = 0.97;
+            p.contrast = 1.14;
+            p.saturate = 1.12;
+            p.sepia = 0.14;
+            p.hue = 18.0;
+            p.vignette = 0.25;
         }
         "winter" => {
-            p.brightness = 1.1;
-            p.saturate = 0.6;
-            p.sepia = 0.2;
-            p.hue = 180.0;
+            p.brightness = 1.08;
+            p.contrast = 1.05;
+            p.saturate = 0.62;
+            p.hue = 16.0;
         }
         "negative" => {
             p.invert = 1.0;
         }
         "dreamy" => {
-            p.brightness = 1.12;
-            p.contrast = 0.9;
-            p.saturate = 1.15;
-            p.blur = 2.0;
+            p.brightness = 1.1;
+            p.contrast = 0.92;
+            p.saturate = 1.1;
+            p.blur = 1.4;
         }
         "film" => {
-            p.contrast = 1.1;
-            p.saturate = 1.2;
-            p.sepia = 0.25;
+            p.contrast = 1.12;
+            p.saturate = 1.15;
+            p.sepia = 0.2;
             p.hue = -5.0;
-            p.vignette = 0.3;
+            p.vignette = 0.28;
         }
         _ => {}
     }

@@ -240,12 +240,13 @@ export default function CanvasPlayer({
     return map;
   }, [transitionsByTrack]);
 
-  // Tiempo de medio al que congelar un video fuera de su rango durante una transición (o null)
+  // Tiempo de medio al que congelar/precalentar un video fuera de su rango para que las transiciones
+  // nunca mezclen contra negro al decodificar el primer frame del clip entrante
   const getHeldMediaTime = useCallback((clip, t) => {
     const win = holdWindows.get(clip.id);
     if (!win) return null;
     const offset = clip.offset || 0;
-    if (win.before !== undefined && t >= win.before && t < clip.start) return offset;
+    if (win.before !== undefined && t >= win.before - 0.6 && t < clip.start) return offset;
     const end = clip.start + clip.duration;
     if (win.after !== undefined && t >= end && t < win.after) return offset + Math.max(0, clip.duration - 0.04);
     return null;
