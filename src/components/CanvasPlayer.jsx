@@ -33,6 +33,8 @@ export default function CanvasPlayer({
 
   const [isMuted, setIsMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isExpandedFallback, setIsExpandedFallback] = useState(false);
+  const isFullView = isFullscreen || isExpandedFallback;
 
   // Pool de elementos multimedia (almacenados por clip.id y por url)
   const mediaElementsRef = useRef(new Map());
@@ -372,6 +374,7 @@ export default function CanvasPlayer({
 
     // 2. Renderizar Textos y Subtítulos con Karaoke y colores virales
     tracks.forEach((track) => {
+      if (track.hidden) return;
       const activeTexts = track.clips.filter(
         (c) => c.type === 'text' && time >= c.start && time < c.start + c.duration
       );
@@ -397,7 +400,8 @@ export default function CanvasPlayer({
         const paddingX = 22 * (height / 1080);
         const paddingY = 12 * (height / 1080);
 
-        if (t.isSubtitle || t.karaoke) {
+        const useKaraoke = t.karaoke !== undefined ? t.karaoke : !!t.isSubtitle;
+        if (useKaraoke) {
           const rawWords = (t.words && Array.isArray(t.words) && t.words.length > 0)
             ? t.words.map((w) => (typeof w === 'object' ? w.word : String(w)))
             : (t.text || '').trim().split(/\s+/);
@@ -584,7 +588,7 @@ export default function CanvasPlayer({
           } catch (e) {}
           const vol = computeClipVolume(clip, curTime);
           el.volume = vol;
-          el.muted = isMuted || vol === 0;
+          el.muted = isMutedRef.current || vol === 0;
           el.play().catch(() => {});
         }
       });
@@ -654,7 +658,7 @@ export default function CanvasPlayer({
 
           const vol = computeClipVolume(clip, curTime);
           el.volume = vol;
-          el.muted = isMuted || vol === 0;
+          el.muted = isMutedRef.current || vol === 0;
 
           if (el.paused) {
             try {
@@ -687,12 +691,35 @@ export default function CanvasPlayer({
 
     animId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(animId);
-  }, [isPlaying, totalDuration, allClips, isMuted, renderFrame, setCurrentTime, setIsPlaying, computeClipVolume, getHeldMediaTime]);
+  }, [isPlaying, totalDuration, allClips, renderFrame, setCurrentTime, setIsPlaying, computeClipVolume, getHeldMediaTime]);
 
-  // Atajos de teclado profesionales (Espacio, J, K, L, Flechas frame por frame, Mute)
+  // Sincronizar estado de pantalla completa nativa y permitir salir con Escape en modo expandido
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      const active = document.fullscreenElement === containerRef.current;
+      setIsFullscreen(active);
+      if (active) setIsExpandedFallback(false);
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  const seekBy = useCallback((deltaSeconds) => {
+    const next = Math.max(0, Math.min(totalDuration, Math.round((currentTimeRef.current + deltaSeconds) * 1000) / 1000));
+    currentTimeRef.current = next;
+    setCurrentTime(next);
+  }, [totalDuration, setCurrentTime]);
+
+  // Atajos de teclado profesionales (Espacio, J, K, L, Flechas frame por frame, Mute, Escape)
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (isTypingTarget(e.target)) return;
+
+      if (e.key === 'Escape' && isExpandedFallback) {
+        e.preventDefault();
+        setIsExpandedFallback(false);
+        return;
+      }
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -700,20 +727,20 @@ export default function CanvasPlayer({
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         // 1 frame atrás (1/30s = ~0.033s)
-        setCurrentTime((prev) => Math.max(0, Math.round((prev - 0.0333) * 1000) / 1000));
+        seekBy(-0.0333);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         // 1 frame adelante
-        setCurrentTime((prev) => Math.min(totalDuration, Math.round((prev + 0.0333) * 1000) / 1000));
+        seekBy(0.0333);
       } else if (e.key === 'j' || e.key === 'J') {
         e.preventDefault();
-        setCurrentTime((prev) => Math.max(0, prev - 1.0));
+        seekBy(-1.0);
       } else if (e.key === 'k' || e.key === 'K') {
         e.preventDefault();
         setIsPlaying(false);
       } else if (e.key === 'l' || e.key === 'L') {
         e.preventDefault();
-        setCurrentTime((prev) => Math.min(totalDuration, prev + 1.0));
+        seekBy(1.0);
       } else if (e.key === 'm' || e.key === 'M') {
         e.preventDefault();
         setIsMuted((prev) => !prev);
@@ -721,33 +748,55 @@ export default function CanvasPlayer({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [totalDuration, setCurrentTime, setIsPlaying]);
+  }, [isExpandedFallback, seekBy, setIsPlaying]);
 
-  const toggleFullscreen = () => {
+  const toggleFullscreen = async () => {
     if (!containerRef.current) return;
-    if (!document.fullscreenElement) {
-      containerRef.current.requestFullscreen().catch(() => {});
-      setIsFullscreen(true);
-    } else {
-      document.exitFullscreen().catch(() => {});
-      setIsFullscreen(false);
+    if (document.fullscreenElement) {
+      try {
+        await document.exitFullscreen();
+      } catch (e) {
+        setIsFullscreen(false);
+      }
+      setIsExpandedFallback(false);
+      return;
     }
+    if (isExpandedFallback) {
+      setIsExpandedFallback(false);
+      return;
+    }
+    try {
+      if (typeof containerRef.current.requestFullscreen === 'function') {
+        await containerRef.current.requestFullscreen();
+        setIsFullscreen(true);
+        return;
+      }
+    } catch (e) {
+      // Si el entorno bloquea Fullscreen API, ampliar el reproductor a toda la ventana
+    }
+    setIsExpandedFallback(true);
   };
 
   return (
     <div
       ref={containerRef}
-      className="studio-player flex-1 min-w-0 bg-[#0d0d10] flex flex-col items-center justify-center relative overflow-hidden select-none"
+      className={`studio-player bg-[#0d0d10] flex flex-col items-center justify-center overflow-hidden select-none ${
+        isExpandedFallback
+          ? 'fixed inset-0 z-[90] !w-screen !h-screen !rounded-none !bg-black'
+          : isFullscreen
+          ? 'w-screen h-screen bg-black'
+          : 'flex-1 min-w-0 relative'
+      }`}
     >
       <div className="studio-player-heading"><span>Reproductor</span><span>{aspectRatio} · Vista previa</span></div>
-      <div className="flex-1 min-h-0 w-full flex items-center justify-center p-4 relative">
+      <div className={`flex-1 min-h-0 w-full flex items-center justify-center relative ${isFullView ? 'p-4' : 'p-3'}`}>
         <div
           className={`relative max-w-full max-h-full rounded-lg overflow-hidden shadow-2xl bg-black border border-[#23232c] flex items-center justify-center transition-all ${
             aspectRatio === '9:16'
-              ? 'aspect-[9/16] h-[90%]'
+              ? 'aspect-[9/16] h-full'
               : aspectRatio === '1:1'
-              ? 'aspect-square h-[85%]'
-              : 'aspect-video w-[90%] max-w-[960px]'
+              ? 'aspect-square h-full'
+              : 'aspect-video w-full'
           }`}
         >
           <canvas
@@ -779,14 +828,16 @@ export default function CanvasPlayer({
 
         <div className="flex items-center space-x-3">
           <button
-            onClick={() => setCurrentTime(Math.max(0, currentTime - 1))}
-            title="Retroceder 1s"
+            type="button"
+            onClick={() => seekBy(-1)}
+            title="Retroceder 1s (J)"
             className="p-1.5 rounded-lg hover:bg-[#25252f] text-gray-400 hover:text-white transition-colors"
           >
             <RotateCcw className="w-4 h-4" />
           </button>
 
           <button
+            type="button"
             onClick={() => setIsPlaying(!isPlaying)}
             title={isPlaying ? 'Pausar (Espacio)' : 'Reproducir (Espacio)'}
             className="w-9 h-9 rounded-full bg-cyan-500 hover:bg-cyan-400 text-black flex items-center justify-center shadow-md transition-all active:scale-95"
@@ -799,8 +850,9 @@ export default function CanvasPlayer({
           </button>
 
           <button
-            onClick={() => setCurrentTime(Math.min(totalDuration, currentTime + 1))}
-            title="Adelantar 1s"
+            type="button"
+            onClick={() => seekBy(1)}
+            title="Adelantar 1s (L)"
             className="p-1.5 rounded-lg hover:bg-[#25252f] text-gray-400 hover:text-white transition-colors"
           >
             <RotateCw className="w-4 h-4" />
@@ -809,19 +861,21 @@ export default function CanvasPlayer({
 
         <div className="flex items-center space-x-2">
           <button
+            type="button"
             onClick={() => setIsMuted(!isMuted)}
-            title={isMuted ? 'Activar sonido' : 'Silenciar'}
+            title={isMuted ? 'Activar sonido (M)' : 'Silenciar (M)'}
             className="p-1.5 rounded-lg hover:bg-[#25252f] text-gray-400 hover:text-white transition-colors"
           >
             {isMuted ? <VolumeX className="w-4 h-4 text-red-400" /> : <Volume2 className="w-4 h-4" />}
           </button>
 
           <button
+            type="button"
             onClick={toggleFullscreen}
-            title={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
+            title={isFullView ? 'Salir de pantalla completa (Esc)' : 'Pantalla completa'}
             className="p-1.5 rounded-lg hover:bg-[#25252f] text-gray-400 hover:text-white transition-colors"
           >
-            {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+            {isFullView ? <Minimize className="w-4 h-4 text-cyan-400" /> : <Maximize className="w-4 h-4" />}
           </button>
         </div>
       </div>

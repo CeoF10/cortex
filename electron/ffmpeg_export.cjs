@@ -406,7 +406,7 @@ function exportProjectNatively(options, onProgress, onFinish, onError, effects) 
           : sanitizeAssText(t.text || '', false).trim().split(/\s+/).filter(Boolean);
 
         const words = t.uppercase ? rawWords.map((w) => w.toUpperCase()) : rawWords;
-        const isKaraoke = (t.isSubtitle || t.karaoke) && words.length > 0;
+        const isKaraoke = (t.karaoke !== undefined ? !!t.karaoke : !!t.isSubtitle) && words.length > 0;
 
         const animIn = t.animIn || 'none';
         const inDur = Math.min(t.duration / 2, t.animInDuration || 0.5);

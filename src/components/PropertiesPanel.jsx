@@ -641,16 +641,23 @@ function PropertiesPanel({
 
                 <div>
                   <label className="block text-[10px] text-gray-400 mb-1">Modo Karaoke</label>
-                  <button
-                    onClick={() => updateSelected({ karaoke: !selectedClip.karaoke })}
-                    className={`w-full py-1.5 rounded-lg border text-[10px] font-bold transition-all ${
-                      selectedClip.karaoke || selectedClip.isSubtitle
-                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-400'
-                        : 'bg-[#1f1f27] border-[#2e2e3d] text-gray-400'
-                    }`}
-                  >
-                    {selectedClip.karaoke || selectedClip.isSubtitle ? 'Activo' : 'Inactivo'}
-                  </button>
+                  {(() => {
+                    const isKaraokeActive =
+                      selectedClip.karaoke !== undefined ? selectedClip.karaoke : !!selectedClip.isSubtitle;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => updateSelected({ karaoke: !isKaraokeActive })}
+                        className={`w-full py-1.5 rounded-lg border text-[10px] font-bold transition-all ${
+                          isKaraokeActive
+                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-400'
+                            : 'bg-[#1f1f27] border-[#2e2e3d] text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        {isKaraokeActive ? 'Activo' : 'Inactivo'}
+                      </button>
+                    );
+                  })()}
                 </div>
               </div>
             </div>
@@ -914,8 +921,24 @@ function PropertiesPanel({
                       <span>Volumen</span>
                       <button
                         type="button"
-                        onClick={() => updateSelected({ muted: !selectedClip.muted })}
-                        title={selectedClip.muted ? 'Activar sonido del clip' : 'Silenciar este clip'}
+                        onClick={() => {
+                          const currentlyMuted =
+                            selectedClip.muted || (selectedClip.volume !== undefined && selectedClip.volume <= 0.005);
+                          if (currentlyMuted) {
+                            const restoredVol =
+                              selectedClip.volume !== undefined && selectedClip.volume > 0.005
+                                ? selectedClip.volume
+                                : 1;
+                            updateSelected({ muted: false, volume: restoredVol });
+                          } else {
+                            updateSelected({ muted: true });
+                          }
+                        }}
+                        title={
+                          selectedClip.muted || (selectedClip.volume !== undefined && selectedClip.volume <= 0.005)
+                            ? 'Activar sonido del clip'
+                            : 'Silenciar este clip'
+                        }
                         className={`px-1.5 py-0.5 rounded text-[10px] font-bold border transition-colors flex items-center space-x-1 ${
                           selectedClip.muted || (selectedClip.volume !== undefined && selectedClip.volume <= 0.005)
                             ? 'bg-red-500/20 border-red-500/40 text-red-400'

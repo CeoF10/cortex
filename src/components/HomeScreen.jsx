@@ -65,6 +65,7 @@ export default function HomeScreen({ projects, onNewProject, onOpenProject, onDe
                   <button onClick={() => onDuplicateProject(project.id)} aria-label={`Duplicar ${project.name}`} title="Duplicar proyecto"><Copy size={14} /></button>
                   {confirmDeleteId === project.id ? (
                     <button
+                      autoFocus
                       className="delete-project"
                       onClick={() => { setConfirmDeleteId(null); onDeleteProject(project.id); }}
                       onBlur={() => setConfirmDeleteId(null)}

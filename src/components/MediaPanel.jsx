@@ -62,58 +62,63 @@ function MediaPanel({
       <div className="flex border-b border-[#24242c] bg-[#121215]">
         <button
           onClick={() => setActiveTab('media')}
-          className={`flex-1 py-3 text-xs font-semibold flex items-center justify-center space-x-1.5 transition-colors border-b-2 ${
+          title={`Medios (${mediaPool.length})`}
+          className={`flex-1 min-w-0 py-2 text-[11px] font-medium flex flex-col items-center justify-center gap-1 transition-colors border-b-2 ${
             activeTab === 'media'
               ? 'text-cyan-400 border-cyan-400 bg-[#16161a]'
               : 'text-gray-400 border-transparent hover:text-gray-200'
           }`}
         >
-          <Film className="w-3.5 h-3.5" />
-          <span>Medios ({mediaPool.length})</span>
+          <Film className="w-3.5 h-3.5 flex-shrink-0" />
+          <span className="truncate max-w-full">Medios ({mediaPool.length})</span>
         </button>
         <button
           onClick={() => setActiveTab('text')}
-          className={`flex-1 py-3 text-xs font-semibold flex items-center justify-center space-x-1.5 transition-colors border-b-2 ${
+          title="Texto"
+          className={`flex-1 min-w-0 py-2 text-[11px] font-medium flex flex-col items-center justify-center gap-1 transition-colors border-b-2 ${
             activeTab === 'text'
               ? 'text-cyan-400 border-cyan-400 bg-[#16161a]'
               : 'text-gray-400 border-transparent hover:text-gray-200'
           }`}
         >
-          <Type className="w-3.5 h-3.5" />
-          <span>Texto</span>
+          <Type className="w-3.5 h-3.5 flex-shrink-0" />
+          <span className="truncate max-w-full">Texto</span>
         </button>
         <button
           onClick={() => setActiveTab('subtitles')}
-          className={`flex-1 py-3 text-xs font-semibold flex items-center justify-center space-x-1.5 transition-colors border-b-2 ${
+          title="Subtítulos"
+          className={`flex-1 min-w-0 py-2 text-[11px] font-medium flex flex-col items-center justify-center gap-1 transition-colors border-b-2 ${
             activeTab === 'subtitles'
               ? 'text-cyan-400 border-cyan-400 bg-[#16161a]'
               : 'text-gray-400 border-transparent hover:text-gray-200'
           }`}
         >
-          <Sparkles className="w-3.5 h-3.5 text-gray-300" />
-          <span>Subtítulos</span>
+          <Sparkles className="w-3.5 h-3.5 flex-shrink-0" />
+          <span className="truncate max-w-full">Subtítulos</span>
         </button>
         <button
           onClick={() => setActiveTab('filters')}
-          className={`flex-1 py-3 text-xs font-semibold flex items-center justify-center space-x-1.5 transition-colors border-b-2 ${
+          title="Filtros"
+          className={`flex-1 min-w-0 py-2 text-[11px] font-medium flex flex-col items-center justify-center gap-1 transition-colors border-b-2 ${
             activeTab === 'filters'
               ? 'text-cyan-400 border-cyan-400 bg-[#16161a]'
               : 'text-gray-400 border-transparent hover:text-gray-200'
           }`}
         >
-          <Wand2 className="w-3.5 h-3.5" />
-          <span>Filtros</span>
+          <Wand2 className="w-3.5 h-3.5 flex-shrink-0" />
+          <span className="truncate max-w-full">Filtros</span>
         </button>
         <button
           onClick={() => setActiveTab('transitions')}
-          className={`flex-1 py-3 text-xs font-semibold flex items-center justify-center space-x-1.5 transition-colors border-b-2 ${
+          title="Transiciones"
+          className={`flex-1 min-w-0 py-2 text-[11px] font-medium flex flex-col items-center justify-center gap-1 transition-colors border-b-2 ${
             activeTab === 'transitions'
               ? 'text-cyan-400 border-cyan-400 bg-[#16161a]'
               : 'text-gray-400 border-transparent hover:text-gray-200'
           }`}
         >
-          <Layers className="w-3.5 h-3.5" />
-          <span>Transiciones</span>
+          <Layers className="w-3.5 h-3.5 flex-shrink-0" />
+          <span className="truncate max-w-full">Transiciones</span>
         </button>
       </div>
 
@@ -174,13 +179,19 @@ function MediaPanel({
               filteredMedia.map((item) => (
                 <div
                   key={item.id}
-                  className="group relative bg-[#1c1c23] hover:bg-[#23232c] border border-[#272733] hover:border-cyan-500/50 rounded-lg p-2 flex items-center space-x-3 transition-all"
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.effectAllowed = 'copy';
+                    e.dataTransfer.setData('application/x-cortex-media', JSON.stringify(item));
+                  }}
+                  title={`Arrastra «${item.name}» a la pista que quieras`}
+                  className="group relative bg-[#1c1c23] hover:bg-[#23232c] border border-[#272733] hover:border-cyan-500/50 rounded-lg p-2 flex items-center space-x-3 transition-all cursor-grab active:cursor-grabbing"
                 >
                   <div className="w-16 h-12 rounded bg-black/50 overflow-hidden flex-shrink-0 relative flex items-center justify-center border border-white/5">
                     {item.thumbnail ? (
-                      <img src={item.thumbnail} alt={item.name} className="w-full h-full object-cover" />
+                      <img src={item.thumbnail} alt={item.name} draggable={false} className="w-full h-full object-cover" />
                     ) : item.type === 'image' ? (
-                      <img src={item.url} alt={item.name} className="w-full h-full object-cover" />
+                      <img src={item.url} alt={item.name} draggable={false} className="w-full h-full object-cover" />
                     ) : item.type === 'audio' ? (
                       <Music className="w-6 h-6 text-gray-300 opacity-80" />
                     ) : (
@@ -247,7 +258,13 @@ function MediaPanel({
             {TEXT_PRESETS.map((preset) => (
               <div
                 key={preset.id}
-                className="bg-[#1c1c23] hover:bg-[#23232c] border border-[#2a2a35] hover:border-cyan-500/50 rounded-lg p-3 cursor-pointer group transition-all"
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.effectAllowed = 'copy';
+                  e.dataTransfer.setData('application/x-cortex-text-preset', JSON.stringify(preset));
+                }}
+                title="Haz clic o arrastra a la pista que quieras"
+                className="bg-[#1c1c23] hover:bg-[#23232c] border border-[#2a2a35] hover:border-cyan-500/50 rounded-lg p-3 cursor-grab active:cursor-grabbing group transition-all"
                 onClick={() => onAddTextToTimeline(preset)}
               >
                 <div className="h-12 bg-black/40 rounded flex items-center justify-center mb-2 overflow-hidden border border-white/5">

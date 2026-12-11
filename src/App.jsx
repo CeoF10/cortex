@@ -386,7 +386,7 @@ export default function App() {
   // Completar metadatos de los archivos importados. El proceso principal ya calcula la
   // duración con ffprobe, así que aquí solo se generan miniaturas (en paralelo).
   const addFilesToMediaPool = useCallback(async (files) => {
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0) return [];
     const processedFiles = await Promise.all(
       files.map(async (file) => {
         const url = normalizeMediaUrl(file.url, file.path);
@@ -409,6 +409,7 @@ export default function App() {
       const known = new Set(prev.map((m) => m.path));
       return [...prev, ...processedFiles.filter((f) => !known.has(f.path))];
     });
+    return processedFiles;
   }, []);
 
   // Importar archivos multimedia
@@ -496,13 +497,17 @@ export default function App() {
     }, false);
   }, [updateTracks]);
 
-  // Añadir medio a cualquiera de las pistas universales (con pegado automático y pista de superposición)
-  const handleAddMediaToTimeline = useCallback((mediaItem) => {
+  // Añadir medio a cualquiera de las pistas universales (con pegado automático o en pista/tiempo elegidos al arrastrar)
+  const handleAddMediaToTimeline = useCallback((mediaItem, options = {}) => {
+    const { targetTrackId = null, startTime = null } = options || {};
+    const hasExplicitStart = typeof startTime === 'number' && Number.isFinite(startTime);
     const clipDuration = (mediaItem.duration && mediaItem.duration > 0)
       ? mediaItem.duration
       : (mediaItem.type === 'image' ? 5.0 : 30);
 
-    let finalStart = Math.round(currentTimeRef.current * 100) / 100;
+    let finalStart = hasExplicitStart
+      ? Math.max(0, Math.round(startTime * 100) / 100)
+      : Math.round(currentTimeRef.current * 100) / 100;
 
     updateTracks((prevTracks) => {
       let workingTracks = [...prevTracks];
@@ -511,34 +516,42 @@ export default function App() {
         workingTracks = [{ id: 'track_1', name: 'Pista 1', clips: [] }];
       }
 
-      // Determinar pista destino:
-      // Audio -> última pista
-      // Video -> pista 0
-      // Imagen -> Si alguna pista ya tiene videos, colocar la imagen en una pista de superposición
-      let targetTrackIndex = 0;
-      if (mediaItem.type === 'audio') {
-        targetTrackIndex = workingTracks.length > 1 ? workingTracks.length - 1 : 0;
-      } else if (mediaItem.type === 'image') {
-        const hasVideo = workingTracks.some((t) => t.clips.some((c) => c.type === 'video'));
-        if (hasVideo) {
-          let freeTrackIdx = workingTracks.findIndex((t) => !t.clips.some((c) => c.type === 'video'));
-          if (freeTrackIdx === -1) {
-            workingTracks.push({
-              id: 'track_' + Date.now() + '_overlay',
-              name: `Pista ${workingTracks.length + 1} (Superposición)`,
-              muted: false,
-              hidden: false,
-              clips: []
-            });
-            freeTrackIdx = workingTracks.length - 1;
+      // Si el usuario soltó sobre una pista concreta, respetar SIEMPRE esa pista
+      const explicitTrackIdx = targetTrackId
+        ? workingTracks.findIndex((t) => t.id === targetTrackId)
+        : -1;
+
+      let targetTrackIndex = explicitTrackIdx;
+      if (targetTrackIndex === -1) {
+        // Determinar pista destino automática al pulsar "+":
+        // Audio -> última pista
+        // Video -> pista 0
+        // Imagen -> Si alguna pista ya tiene videos, colocar la imagen en una pista de superposición
+        targetTrackIndex = 0;
+        if (mediaItem.type === 'audio') {
+          targetTrackIndex = workingTracks.length > 1 ? workingTracks.length - 1 : 0;
+        } else if (mediaItem.type === 'image') {
+          const hasVideo = workingTracks.some((t) => t.clips.some((c) => c.type === 'video'));
+          if (hasVideo) {
+            let freeTrackIdx = workingTracks.findIndex((t) => !t.clips.some((c) => c.type === 'video'));
+            if (freeTrackIdx === -1) {
+              workingTracks.push({
+                id: 'track_' + Date.now() + '_overlay',
+                name: `Pista ${workingTracks.length + 1} (Superposición)`,
+                muted: false,
+                hidden: false,
+                clips: []
+              });
+              freeTrackIdx = workingTracks.length - 1;
+            }
+            targetTrackIndex = freeTrackIdx;
           }
-          targetTrackIndex = freeTrackIdx;
         }
       }
 
       const targetTrack = workingTracks[targetTrackIndex] || workingTracks[0];
 
-      if (targetTrack && targetTrack.clips.length > 0 && mediaItem.type !== 'image') {
+      if (!hasExplicitStart && targetTrack && targetTrack.clips.length > 0 && mediaItem.type !== 'image') {
         const lastClipEnd = targetTrack.clips.reduce((max, c) => Math.max(max, c.start + c.duration), 0);
         // Pegado automático: si está cerca del final o al final del proyecto, pegar al final del último clip
         if (Math.abs(finalStart - lastClipEnd) < 0.6 || finalStart >= lastClipEnd) {
@@ -578,7 +591,9 @@ export default function App() {
       };
 
       setSelectedClipId(newClip.id);
-      setCurrentTime(Math.round((finalStart + clipDuration) * 100) / 100);
+      if (!hasExplicitStart) {
+        setCurrentTime(Math.round((finalStart + clipDuration) * 100) / 100);
+      }
 
       return workingTracks.map((t, idx) => {
         if (idx === targetTrackIndex) {
@@ -589,14 +604,20 @@ export default function App() {
     });
   }, [updateTracks]);
 
-  // Añadir texto a las pistas universales (con pegado automático)
-  const handleAddTextToTimeline = useCallback((preset = null) => {
-    let finalStart = Math.round(currentTimeRef.current * 100) / 100;
+  // Añadir texto a las pistas universales (con pegado automático o pista/tiempo elegidos al arrastrar)
+  const handleAddTextToTimeline = useCallback((preset = null, options = {}) => {
+    const { targetTrackId = null, startTime = null } = options || {};
+    const hasExplicitStart = typeof startTime === 'number' && Number.isFinite(startTime);
+    let finalStart = hasExplicitStart
+      ? Math.max(0, Math.round(startTime * 100) / 100)
+      : Math.round(currentTimeRef.current * 100) / 100;
     const duration = 3.0;
 
     updateTracks((prevTracks) => {
-      const targetTrack = prevTracks[0];
-      if (targetTrack && targetTrack.clips.length > 0) {
+      const explicitIdx = targetTrackId ? prevTracks.findIndex((t) => t.id === targetTrackId) : -1;
+      const targetIdx = explicitIdx !== -1 ? explicitIdx : 0;
+      const targetTrack = prevTracks[targetIdx];
+      if (!hasExplicitStart && targetTrack && targetTrack.clips.length > 0) {
         for (const c of targetTrack.clips) {
           const cEnd = c.start + c.duration;
           if (Math.abs(finalStart - cEnd) < 0.4) {
@@ -628,13 +649,34 @@ export default function App() {
         return [{ id: 'track_1', name: 'Pista 1', clips: [newText] }];
       }
       return prevTracks.map((t, idx) => {
-        if (idx === 0) {
+        if (idx === targetIdx) {
           return { ...t, clips: [...t.clips, newText] };
         }
         return t;
       });
     });
   }, [updateTracks]);
+
+  // Soltar archivos desde el explorador del sistema directamente sobre una pista de la línea de tiempo
+  const handleDropFilesToTrack = useCallback(async (fileList, targetTrackId, startTime) => {
+    dragDepthRef.current = 0;
+    setIsDraggingFiles(false);
+    const api = window.cortexAPI;
+    if (!api?.getPathForFile || !api?.describeFiles || !fileList?.length) return;
+    try {
+      const paths = Array.from(fileList).map((f) => api.getPathForFile(f)).filter(Boolean);
+      if (paths.length === 0) return;
+      const files = await api.describeFiles(paths);
+      const processed = await addFilesToMediaPool(files);
+      let cursor = typeof startTime === 'number' && Number.isFinite(startTime) ? Math.max(0, startTime) : currentTimeRef.current;
+      processed.forEach((item) => {
+        handleAddMediaToTimeline(item, { targetTrackId, startTime: cursor });
+        cursor += item.duration || (item.type === 'image' ? 5.0 : 30);
+      });
+    } catch (err) {
+      console.error('Error importando archivos a pista:', err);
+    }
+  }, [addFilesToMediaPool, handleAddMediaToTimeline]);
 
   // Eliminar de biblioteca
   const handleDeleteMedia = useCallback((mediaId) => {
@@ -926,6 +968,9 @@ export default function App() {
         zoom={zoom}
         setZoom={setZoom}
         isPlaying={isPlaying}
+        onDropMediaToTrack={handleAddMediaToTimeline}
+        onDropTextToTrack={handleAddTextToTimeline}
+        onDropFilesToTrack={handleDropFilesToTrack}
       />
 
       {/* Modales */}

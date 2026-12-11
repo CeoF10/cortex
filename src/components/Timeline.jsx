@@ -44,6 +44,8 @@ const TrackLane = memo(function TrackLane({
   track,
   zoom,
   selectedClipId,
+  isDropTarget = false,
+  dropTime = null,
   onClipMouseDown,
   onTrimStart,
   onAutoExpand
@@ -53,8 +55,24 @@ const TrackLane = memo(function TrackLane({
   return (
     <div
       data-track-id={track.id}
-      className="h-14 border-b border-[#1f1f28] relative bg-[#121217]/40 hover:bg-[#15151c]/60 transition-colors"
+      className={`h-14 border-b border-[#1f1f28] relative transition-colors ${
+        isDropTarget
+          ? 'bg-cyan-500/15 ring-1 ring-inset ring-cyan-400/60'
+          : 'bg-[#121217]/40 hover:bg-[#15151c]/60'
+      }`}
     >
+      {/* Indicador visual del punto exacto donde caerá el elemento arrastrado */}
+      {isDropTarget && dropTime !== null && (
+        <div
+          style={{ left: `${dropTime * zoom}px` }}
+          className="absolute top-0 bottom-0 z-40 pointer-events-none flex flex-col items-center -translate-x-1/2"
+        >
+          <div className="bg-cyan-400 text-black text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-b shadow-md whitespace-nowrap">
+            {formatTimecode(dropTime)}
+          </div>
+          <div className="w-[2px] flex-1 bg-cyan-400 shadow-[0_0_8px_#22d3ee]" />
+        </div>
+      )}
       {/* Marcadores de transición en cada corte */}
       {transitions.map((tr) => (
         <div
@@ -220,7 +238,10 @@ export default function Timeline({
   setSelectedClipId,
   zoom,
   setZoom,
-  isPlaying = false
+  isPlaying = false,
+  onDropMediaToTrack,
+  onDropTextToTrack,
+  onDropFilesToTrack
 }) {
   const containerRef = useRef(null);
 
@@ -243,7 +264,158 @@ export default function Timeline({
   const panStartRef = useRef({ x: 0, scrollLeft: 0 });
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [draggingClip, setDraggingClip] = useState(null); // { id, trackId, initialMouseX, initialStart, duration }
+  const [dragTargetTrackId, setDragTargetTrackId] = useState(null);
+  const [dropTarget, setDropTarget] = useState(null); // { trackId, time } al arrastrar desde Medios / Texto / Archivos
   const [trimmingClip, setTrimmingClip] = useState(null); // { id, trackId, edge, initialMouseX, initialStart, initialDuration, initialOffset }
+
+  // Determinar la pista exacta bajo la coordenada Y del puntero (sin depender de elementFromPoint ni del trackId original)
+  const getTrackIdAtClientY = useCallback((clientY) => {
+    const container = scrollContainerRef.current;
+    if (!container) return null;
+    const laneEls = container.querySelectorAll('[data-track-id]');
+    if (!laneEls.length) return null;
+
+    let firstId = null;
+    let firstTop = Infinity;
+    let lastId = null;
+    let lastBottom = -Infinity;
+
+    for (const el of laneEls) {
+      const rect = el.getBoundingClientRect();
+      const id = el.getAttribute('data-track-id');
+      if (rect.top < firstTop) {
+        firstTop = rect.top;
+        firstId = id;
+      }
+      if (rect.bottom > lastBottom) {
+        lastBottom = rect.bottom;
+        lastId = id;
+      }
+      if (clientY >= rect.top && clientY <= rect.bottom) {
+        return id;
+      }
+    }
+
+    if (clientY < firstTop) return firstId;
+    if (clientY > lastBottom) return lastId;
+    return null;
+  }, []);
+
+  // Convertir posición horizontal del puntero en segundos de la línea de tiempo (con imán opcional)
+  const getTimeAtClientX = useCallback(
+    (clientX, applySnap = true) => {
+      const container = scrollContainerRef.current;
+      if (!container) return Math.max(0, currentTimeRef.current);
+      const rect = container.getBoundingClientRect();
+      const rawX = clientX - rect.left + container.scrollLeft;
+      let t = Math.max(0, rawX / zoom);
+
+      if (applySnap && isMagnetic) {
+        const snapThreshold = Math.max(0.16, 14 / zoom);
+        if (t < snapThreshold) {
+          t = 0;
+        } else if (Math.abs(t - currentTimeRef.current) < snapThreshold) {
+          t = currentTimeRef.current;
+        } else {
+          let bestDist = snapThreshold;
+          let bestTime = null;
+          tracksRef.current.forEach((tr) => {
+            tr.clips.forEach((c) => {
+              const dStart = Math.abs(t - c.start);
+              if (dStart < bestDist) {
+                bestDist = dStart;
+                bestTime = c.start;
+              }
+              const cEnd = c.start + c.duration;
+              const dEnd = Math.abs(t - cEnd);
+              if (dEnd < bestDist) {
+                bestDist = dEnd;
+                bestTime = cEnd;
+              }
+            });
+          });
+          if (bestTime !== null) t = bestTime;
+        }
+      }
+
+      return Math.round(t * 100) / 100;
+    },
+    [zoom, isMagnetic]
+  );
+
+  const isSupportedExternalDrag = (dataTransfer) => {
+    const types = dataTransfer?.types;
+    if (!types) return false;
+    return (
+      types.includes('application/x-cortex-media') ||
+      types.includes('application/x-cortex-text-preset') ||
+      types.includes('Files')
+    );
+  };
+
+  const handleTrackAreaDragOver = useCallback(
+    (e) => {
+      if (!isSupportedExternalDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+
+      const trackId = getTrackIdAtClientY(e.clientY);
+      if (!trackId) return;
+      const time = getTimeAtClientX(e.clientX, true);
+      setDropTarget((prev) =>
+        prev && prev.trackId === trackId && prev.time === time ? prev : { trackId, time }
+      );
+    },
+    [getTrackIdAtClientY, getTimeAtClientX]
+  );
+
+  const handleTrackAreaDragLeave = useCallback((e) => {
+    if (!e.currentTarget.contains(e.relatedTarget)) {
+      setDropTarget(null);
+    }
+  }, []);
+
+  const handleTrackAreaDrop = useCallback(
+    (e, forcedTrackId = null, forcedTime = null) => {
+      if (!isSupportedExternalDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const trackId = forcedTrackId || getTrackIdAtClientY(e.clientY) || tracksRef.current[0]?.id;
+      const time =
+        forcedTime !== null ? forcedTime : getTimeAtClientX(e.clientX, true);
+      setDropTarget(null);
+
+      if (!trackId) return;
+
+      const mediaJson = e.dataTransfer.getData('application/x-cortex-media');
+      if (mediaJson && onDropMediaToTrack) {
+        try {
+          const item = JSON.parse(mediaJson);
+          onDropMediaToTrack(item, { targetTrackId: trackId, startTime: time });
+        } catch (err) {
+          console.error('Error al soltar medio en la pista:', err);
+        }
+        return;
+      }
+
+      const textJson = e.dataTransfer.getData('application/x-cortex-text-preset');
+      if (textJson && onDropTextToTrack) {
+        try {
+          const preset = JSON.parse(textJson);
+          onDropTextToTrack(preset, { targetTrackId: trackId, startTime: time });
+        } catch (err) {
+          console.error('Error al soltar texto en la pista:', err);
+        }
+        return;
+      }
+
+      if (e.dataTransfer.files?.length && onDropFilesToTrack) {
+        onDropFilesToTrack(e.dataTransfer.files, trackId, time);
+      }
+    },
+    [getTrackIdAtClientY, getTimeAtClientX, onDropMediaToTrack, onDropTextToTrack, onDropFilesToTrack]
+  );
 
   // Modo Magnético: pegado automático al cortar, eliminar o mover clips (activo por defecto)
   const [isMagnetic, setIsMagnetic] = useState(true);
@@ -314,6 +486,10 @@ export default function Timeline({
 
         pendingScrollAnchorRef.current = Math.max(0, targetScrollLeft);
         setZoom(nextZoom);
+      } else if (e.shiftKey && Math.abs(e.deltaY) > 0) {
+        // Shift + Rueda permite desplazamiento vertical entre pistas cuando hay muchas
+        e.preventDefault();
+        container.scrollTop += e.deltaY;
       } else {
         // Desplazamiento horizontal fluido al girar la rueda del ratón
         e.preventDefault();
@@ -672,10 +848,11 @@ export default function Timeline({
           });
         }
 
-        // Detectar si el puntero se movió verticalmente a otra pista
-        const elUnderMouse = document.elementFromPoint(e.clientX, e.clientY);
-        const trackContainer = elUnderMouse?.closest('[data-track-id]');
-        const targetTrackId = trackContainer?.getAttribute('data-track-id') || draggingClip.trackId;
+        // Detectar la pista exacta por coordenada Y del puntero (nunca vuelve por error a la pista original)
+        const resolvedTrackId = getTrackIdAtClientY(e.clientY);
+        if (resolvedTrackId) {
+          setDragTargetTrackId((prev) => (prev === resolvedTrackId ? prev : resolvedTrackId));
+        }
 
         setTracks((prevTracks) => {
           const sourceTrack = prevTracks.find((t) => t.clips.some((c) => c.id === draggingClip.id));
@@ -683,7 +860,16 @@ export default function Timeline({
           const clipObj = sourceTrack.clips.find((c) => c.id === draggingClip.id);
           if (!clipObj) return prevTracks;
 
+          const targetTrackId =
+            resolvedTrackId && prevTracks.some((t) => t.id === resolvedTrackId)
+              ? resolvedTrackId
+              : sourceTrack.id;
+
           const roundedStart = Math.round(newStart * 100) / 100;
+          if (sourceTrack.id === targetTrackId && Math.abs(roundedStart - clipObj.start) < 0.001) {
+            return prevTracks;
+          }
+
           const shift = roundedStart - clipObj.start;
           let updatedWords = clipObj.words;
           if (clipObj.words && Array.isArray(clipObj.words) && Math.abs(shift) > 0.001) {
@@ -839,6 +1025,7 @@ export default function Timeline({
     const handleMouseUp = () => {
       setIsScrubbing(false);
       setDraggingClip(null);
+      setDragTargetTrackId(null);
       setTrimmingClip(null);
       setIsSnappingPlayhead(false);
       setIsPanning(false);
@@ -853,7 +1040,7 @@ export default function Timeline({
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
     };
-  }, [isScrubbing, draggingClip, trimmingClip, isPanning, zoom, isMagnetic, updatePlayheadPosition, setTracks]);
+  }, [isScrubbing, draggingClip, trimmingClip, isPanning, zoom, isMagnetic, updatePlayheadPosition, getTrackIdAtClientY, setTracks]);
 
   // Redimensionamiento interactivo de la altura de la línea de tiempo (arrastrando el borde superior)
   const handleStartResizeHeight = useCallback((e) => {
@@ -1208,11 +1395,17 @@ export default function Timeline({
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         handleJumpNextCut();
+      } else if (!e.ctrlKey && !e.metaKey && (e.key === '+' || e.key === '=')) {
+        e.preventDefault();
+        applyZoomWithAnchor((z) => Math.min(180, Math.max(1, Math.round(z * 1.3))));
+      } else if (!e.ctrlKey && !e.metaKey && e.key === '-') {
+        e.preventDefault();
+        applyZoomWithAnchor((z) => Math.max(1, Math.round(z * 0.75)));
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedClipId, currentTime, tracks, isMagnetic, handleFitTimeline, handleGoToStart, handleGoToEnd, handleJumpNextCut, handleJumpPrevCut]);
+  }, [selectedClipId, currentTime, tracks, isMagnetic, applyZoomWithAnchor, handleFitTimeline, handleGoToStart, handleGoToEnd, handleJumpNextCut, handleJumpPrevCut]);
 
   return (
     <div
@@ -1398,6 +1591,11 @@ export default function Timeline({
         {/* Cabecera fija de pistas universales a la izquierda */}
         <div
           ref={leftSidebarRef}
+          onWheel={(e) => {
+            if (scrollContainerRef.current) {
+              scrollContainerRef.current.scrollTop += e.deltaY;
+            }
+          }}
           className="w-36 bg-[#141418] border-r border-[#23232c] flex flex-col flex-shrink-0 z-10 shadow-lg overflow-y-hidden select-none"
         >
           {/* Espacio para la regla */}
@@ -1406,10 +1604,32 @@ export default function Timeline({
           </div>
 
           {/* Lista de cabeceras de cada pista */}
-          {tracks.map((track, idx) => (
+          {tracks.map((track, idx) => {
+            const isHighlightedTrack =
+              dropTarget?.trackId === track.id || dragTargetTrackId === track.id;
+            return (
             <div
               key={track.id}
-              className="h-14 border-b border-[#23232c] flex items-center justify-between px-2 bg-[#17171e]/60 text-xs font-medium flex-shrink-0"
+              onDragOver={(e) => {
+                if (!isSupportedExternalDrag(e.dataTransfer)) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'copy';
+                const t = Math.round(currentTimeRef.current * 100) / 100;
+                setDropTarget((prev) =>
+                  prev && prev.trackId === track.id && prev.time === t ? prev : { trackId: track.id, time: t }
+                );
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget)) {
+                  setDropTarget((prev) => (prev?.trackId === track.id ? null : prev));
+                }
+              }}
+              onDrop={(e) => handleTrackAreaDrop(e, track.id, Math.round(currentTimeRef.current * 100) / 100)}
+              className={`h-14 border-b border-[#23232c] flex items-center justify-between px-2 text-xs font-medium flex-shrink-0 transition-colors ${
+                isHighlightedTrack
+                  ? 'bg-cyan-500/20 border-l-2 border-l-cyan-400'
+                  : 'bg-[#17171e]/60'
+              }`}
             >
               <div className="flex items-center space-x-1.5 truncate flex-1 min-w-0 mr-1">
                 <Layers className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
@@ -1463,7 +1683,8 @@ export default function Timeline({
                 )}
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* Contenedor desplazable de las pistas */}
@@ -1473,6 +1694,9 @@ export default function Timeline({
             isPanning ? 'cursor-grabbing' : 'cursor-default'
           }`}
           onMouseDown={handleTimelineMouseDown}
+          onDragOver={handleTrackAreaDragOver}
+          onDragLeave={handleTrackAreaDragLeave}
+          onDrop={(e) => handleTrackAreaDrop(e)}
           onScroll={(e) => {
             if (leftSidebarRef.current) {
               leftSidebarRef.current.scrollTop = e.currentTarget.scrollTop;
@@ -1507,6 +1731,8 @@ export default function Timeline({
                 track={track}
                 zoom={zoom}
                 selectedClipId={trackSelection.get(track.id) || null}
+                isDropTarget={dropTarget?.trackId === track.id || dragTargetTrackId === track.id}
+                dropTime={dropTarget?.trackId === track.id ? dropTarget.time : null}
                 onClipMouseDown={handleClipMouseDown}
                 onTrimStart={handleTrimStart}
                 onAutoExpand={handleAutoExpandToEnd}

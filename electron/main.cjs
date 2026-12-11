@@ -275,11 +275,15 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  // Denegar todos los permisos web por defecto (cámara, micrófono, geolocalización, notificaciones, etc.)
-  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
-    callback(false);
+  // Denegar todos los permisos web por defecto (cámara, micrófono, geolocalización, notificaciones, etc.),
+  // permitiendo únicamente pantalla completa para la propia interfaz del editor.
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    const allowed = permission === 'fullscreen' && isOwnAppUrl(webContents?.getURL?.() || '');
+    callback(allowed);
   });
-  session.defaultSession.setPermissionCheckHandler(() => false);
+  session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
+    return permission === 'fullscreen' && isOwnAppUrl(webContents?.getURL?.() || '');
+  });
 
   // Protocolo seguro para reproducir archivos multimedia locales con soporte completo para Windows y Linux
   protocol.handle('media', (request) => {
