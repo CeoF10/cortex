@@ -65,8 +65,13 @@ if ((Get-Command ffmpeg -ErrorAction SilentlyContinue) -and (Get-Command ffprobe
   Write-Host "  (Luego cierra y vuelve a abrir PowerShell para refrescar el PATH)" -ForegroundColor Gray
 }
 
-# 3. Instalar dependencias de Node.js y binario de Electron
-$ElectronExe = Join-Path $RootDir 'node_modules\electron\dist\electron.exe'
+# 3. Verificar Rust/Cargo e instalar dependencias de Node.js
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+  Write-Fail "Falta Rust/Cargo. Instálalo con: winget install --id Rustlang.Rustup -e"
+}
+Write-Ok "Rust $(rustc --version) detectado."
+
+$RustExe = Join-Path $RootDir 'src-tauri\target\release\cortex.exe'
 $ViteBin = Join-Path $RootDir 'node_modules\.bin\vite.cmd'
 
 if ($Force -or -not (Test-Path $ViteBin)) {
@@ -82,19 +87,21 @@ if ($Force -or -not (Test-Path $ViteBin)) {
   Write-Ok "Dependencias de Node.js ya instaladas (usa -Force para reinstalar)."
 }
 
-if (-not (Test-Path $ElectronExe)) {
-  Write-Info "Descargando binario nativo de Electron..."
-  node (Join-Path $RootDir 'node_modules\electron\install.js')
-}
-if (-not (Test-Path $ElectronExe)) {
-  Write-Fail "No se pudo preparar electron.exe."
-}
-
-# 4. Compilar interfaz de producción
+# 4. Compilar interfaz de producción y binario nativo Rust (Tauri)
 Write-Info "Compilando interfaz de Cortex..."
 npm run build
 if ($LASTEXITCODE -ne 0) { Write-Fail "Falló la compilación de Vite (npm run build)." }
 Write-Ok "Build de producción generado en dist\."
+
+if ($Force -or -not (Test-Path $RustExe)) {
+  Write-Info "Compilando binario nativo Rust (Tauri)..."
+  cargo build --release --manifest-path (Join-Path $RootDir 'src-tauri\Cargo.toml')
+  if ($LASTEXITCODE -ne 0) { Write-Fail "Falló la compilación del binario Rust." }
+}
+if (-not (Test-Path $RustExe)) {
+  Write-Fail "No se pudo compilar cortex.exe."
+}
+Write-Ok "Binario nativo Rust listo en $RustExe."
 
 # 5. Subtítulos IA (opcional con -WithAI)
 if ($WithAI) {
@@ -128,7 +135,7 @@ foreach ($shortcutPath in @($StartMenuShortcut, $DesktopShortcut)) {
   $sc.Arguments = "//nologo `"$StartVbs`""
   $sc.WorkingDirectory = $RootDir
   $sc.Description = "Cortex - Editor de Video de Escritorio"
-  $sc.IconLocation = "$ElectronExe,0"
+  $sc.IconLocation = (Join-Path $RootDir 'src-tauri\icons\icon.ico')
   $sc.Save()
 }
 Write-Ok "Acceso directo creado en Menú Inicio: $StartMenuShortcut"

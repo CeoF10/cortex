@@ -72,8 +72,10 @@ else
   echo "  Fedora         : sudo dnf install -y ffmpeg"
 fi
 
-# 3. Instalar dependencias de Node y asegurar binario de Electron
-ELECTRON_BIN="$DIR/node_modules/electron/dist/electron"
+# 3. Verificar Rust / Cargo e instalar dependencias de Node.js
+command -v cargo >/dev/null 2>&1 || fail "Falta Rust/Cargo. Instálalo con: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
+ok "Rust $(rustc --version 2>/dev/null || echo '') detectado."
+
 if [ "$FORCE_INSTALL" -eq 1 ] || [ ! -d "$DIR/node_modules" ] || [ ! -x "$DIR/node_modules/.bin/vite" ]; then
   info "Instalando dependencias de Node.js..."
   if [ -f "$DIR/package-lock.json" ]; then
@@ -85,16 +87,18 @@ else
   ok "Dependencias de Node.js ya instaladas (usa --force para reinstalar)."
 fi
 
-if [ ! -x "$ELECTRON_BIN" ]; then
-  info "Descargando binario nativo de Electron..."
-  node "$DIR/node_modules/electron/install.js"
-fi
-[ -x "$ELECTRON_BIN" ] || fail "No se pudo preparar el binario de Electron."
-
-# 4. Compilar interfaz de producción
+# 4. Compilar interfaz de producción y binario nativo Rust (Tauri)
 info "Compilando interfaz de Cortex..."
 npm run build
 ok "Build de producción generado en dist/."
+
+RUST_BIN="$DIR/src-tauri/target/release/cortex"
+if [ "$FORCE_INSTALL" -eq 1 ] || [ ! -x "$RUST_BIN" ]; then
+  info "Compilando binario nativo Rust (Tauri)..."
+  cargo build --release --manifest-path "$DIR/src-tauri/Cargo.toml"
+fi
+[ -x "$RUST_BIN" ] || fail "No se pudo compilar el binario nativo de Cortex en Rust."
+ok "Binario nativo Rust listo en $RUST_BIN."
 
 # 5. Subtítulos IA (opcional con --with-ai)
 if [ "$WITH_AI" -eq 1 ]; then
