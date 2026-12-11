@@ -206,6 +206,10 @@ function MediaPanel({
                   onDragStart={(e) => {
                     e.dataTransfer.effectAllowed = 'copy';
                     e.dataTransfer.setData('application/x-cortex-media', JSON.stringify(item));
+                    e.dataTransfer.setData(
+                      item.type === 'audio' ? 'application/x-cortex-cat-audio' : 'application/x-cortex-cat-visual',
+                      '1'
+                    );
                   }}
                   title={`Arrastra «${item.name}» a la pista que quieras`}
                   className="group relative bg-[#1c1c23] hover:bg-[#23232c] border border-[#272733] hover:border-cyan-500/50 rounded-lg p-2 flex items-center space-x-3 transition-all cursor-grab active:cursor-grabbing"

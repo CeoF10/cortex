@@ -10,6 +10,7 @@ import ExportModal from './components/ExportModal';
 import { SUBTITLE_THEMES, SUBTITLE_BG_MODES } from './utils/presets';
 import { isTypingTarget } from './utils/dom';
 import { normalizeMediaUrl } from './utils/mediaUrl';
+import { getClipTrackCategory, getTrackCategory, isTrackCompatibleWithType } from './utils/tracks';
 import { FILTER_PRESETS, findPreviousAdjacentClip, isTransitionableClip, DEFAULT_TRANSITION_DURATION } from '../shared/effects.mjs';
 
 const STORAGE_KEY = 'cortex_projects_v2';
@@ -49,57 +50,56 @@ export function sanitizeProject(p) {
     }))
   }));
 
-  // Si alguna pista mezcla videos con imágenes o subtítulos, separarlos en sus propias pistas dedicadas
+  // Regla estricta de tipo por pista: cada pista solo puede contener clips de una misma categoría
+  // ('visual' = video/imagen, 'audio' = solo audio, 'text' = solo texto/subtítulos, 'filter' = solo filtros).
   const newTracks = [];
-  const extractedImages = [];
-  const extractedSubtitles = [];
+  const extractedByCat = { visual: [], audio: [], text: [], filter: [] };
 
   rawTracks.forEach((t) => {
-    const hasVideo = t.clips.some((c) => c.type === 'video');
-    const hasImage = t.clips.some((c) => c.type === 'image');
-    const hasNonSubMedia = t.clips.some((c) => !(c.type === 'text' && c.isSubtitle));
-    const hasSubtitles = t.clips.some((c) => c.type === 'text' && c.isSubtitle);
-
-    let remainingClips = t.clips;
-    if (hasVideo && hasImage) {
-      extractedImages.push(...remainingClips.filter((c) => c.type === 'image'));
-      remainingClips = remainingClips.filter((c) => c.type !== 'image');
+    if (!t.clips || t.clips.length === 0) {
+      newTracks.push(t);
+      return;
     }
-    if (hasNonSubMedia && hasSubtitles) {
-      extractedSubtitles.push(...remainingClips.filter((c) => c.type === 'text' && c.isSubtitle));
-      remainingClips = remainingClips.filter((c) => !(c.type === 'text' && c.isSubtitle));
-    }
-    newTracks.push(remainingClips === t.clips ? t : { ...t, clips: remainingClips });
+    const primaryCat = getClipTrackCategory(t.clips[0]);
+    const sameCat = [];
+    t.clips.forEach((c) => {
+      const cat = getClipTrackCategory(c);
+      if (cat === primaryCat) {
+        sameCat.push(c);
+      } else {
+        extractedByCat[cat].push(c);
+      }
+    });
+    newTracks.push(sameCat.length === t.clips.length ? t : { ...t, clips: sameCat });
   });
 
-  if (extractedImages.length > 0) {
-    newTracks.push({
-      id: 'track_' + Date.now() + '_overlay',
-      name: 'Pista Superposición (Fotos / Logos)',
-      muted: false,
-      hidden: false,
-      clips: extractedImages
-    });
-  }
-
-  if (extractedSubtitles.length > 0) {
-    const emptyIdx = newTracks.findIndex((t, idx) => idx > 0 && t.clips.length === 0);
-    if (emptyIdx !== -1) {
-      newTracks[emptyIdx] = {
-        ...newTracks[emptyIdx],
-        name: 'Subtítulos',
-        clips: extractedSubtitles
+  const placeExtracted = (cat, defaultName, suffix) => {
+    const clips = extractedByCat[cat];
+    if (!clips || clips.length === 0) return;
+    const compatIdx = newTracks.findIndex(
+      (t) => getTrackCategory(t) === cat || (t.clips.length === 0 && newTracks.indexOf(t) > 0)
+    );
+    if (compatIdx !== -1) {
+      newTracks[compatIdx] = {
+        ...newTracks[compatIdx],
+        name: newTracks[compatIdx].clips.length === 0 ? defaultName : newTracks[compatIdx].name,
+        clips: [...newTracks[compatIdx].clips, ...clips]
       };
     } else {
       newTracks.push({
-        id: 'track_' + Date.now() + '_subs',
-        name: 'Subtítulos',
+        id: `track_${Date.now()}_${suffix}`,
+        name: defaultName,
         muted: false,
         hidden: false,
-        clips: extractedSubtitles
+        clips
       });
     }
-  }
+  };
+
+  placeExtracted('visual', 'Video / Fotos', 'visual');
+  placeExtracted('filter', 'Filtros', 'filter');
+  placeExtracted('text', 'Subtítulos', 'subs');
+  placeExtracted('audio', 'Audio', 'audio');
 
   // Asegurar al menos 2 pistas para comodidad visual
   if (newTracks.length === 1) {
@@ -545,36 +545,79 @@ export default function App() {
         workingTracks = [{ id: 'track_1', name: 'Pista 1', clips: [] }];
       }
 
-      // Si el usuario soltó sobre una pista concreta, respetar SIEMPRE esa pista
+      // Si el usuario soltó sobre una pista concreta, respetarla SOLO si es compatible con el tipo del medio
+      // (pistas de audio solo admiten audio; pistas de video/imagen solo admiten video/imagen).
       const explicitTrackIdx = targetTrackId
         ? workingTracks.findIndex((t) => t.id === targetTrackId)
         : -1;
 
-      let targetTrackIndex = explicitTrackIdx;
+      let targetTrackIndex =
+        explicitTrackIdx !== -1 && isTrackCompatibleWithType(workingTracks[explicitTrackIdx], mediaItem.type)
+          ? explicitTrackIdx
+          : -1;
+
       if (targetTrackIndex === -1) {
-        // Determinar pista destino automática al pulsar "+":
-        // Audio -> última pista
-        // Video -> pista 0
-        // Imagen -> Si alguna pista ya tiene videos, colocar la imagen en una pista de superposición
-        targetTrackIndex = 0;
         if (mediaItem.type === 'audio') {
-          targetTrackIndex = workingTracks.length > 1 ? workingTracks.length - 1 : 0;
+          // Buscar una pista de audio existente o una pista vacía (preferiblemente abajo)
+          targetTrackIndex = workingTracks.findIndex((t) => getTrackCategory(t) === 'audio');
+          if (targetTrackIndex === -1) {
+            for (let i = workingTracks.length - 1; i >= 0; i--) {
+              if (workingTracks[i].clips.length === 0) {
+                targetTrackIndex = i;
+                break;
+              }
+            }
+          }
+          if (targetTrackIndex === -1) {
+            workingTracks.push({
+              id: 'track_' + Date.now() + '_audio',
+              name: `Audio ${workingTracks.filter((t) => getTrackCategory(t) === 'audio').length + 1}`,
+              muted: false,
+              hidden: false,
+              clips: []
+            });
+            targetTrackIndex = workingTracks.length - 1;
+          }
         } else if (mediaItem.type === 'image') {
+          // Imagen: si hay video en alguna pista, colocar en otra pista visual/vacía arriba (para quedar encima del video),
+          // o en cualquier pista visual compatible
           const hasVideo = workingTracks.some((t) => t.clips.some((c) => c.type === 'video'));
           if (hasVideo) {
-            let freeTrackIdx = workingTracks.findIndex((t) => !t.clips.some((c) => c.type === 'video'));
-            if (freeTrackIdx === -1) {
-              workingTracks.push({
+            targetTrackIndex = workingTracks.findIndex(
+              (t) =>
+                isTrackCompatibleWithType(t, 'image') &&
+                !t.clips.some((c) => c.type === 'video')
+            );
+            if (targetTrackIndex === -1) {
+              workingTracks.unshift({
                 id: 'track_' + Date.now() + '_overlay',
-                name: `Pista ${workingTracks.length + 1} (Superposición)`,
+                name: 'Fotos / Superposición',
                 muted: false,
                 hidden: false,
                 clips: []
               });
-              freeTrackIdx = workingTracks.length - 1;
+              targetTrackIndex = 0;
             }
-            targetTrackIndex = freeTrackIdx;
+          } else {
+            targetTrackIndex = workingTracks.findIndex((t) => isTrackCompatibleWithType(t, 'image'));
           }
+        } else {
+          // Video: primera pista visual existente o vacía
+          targetTrackIndex = workingTracks.findIndex((t) => getTrackCategory(t) === 'visual');
+          if (targetTrackIndex === -1) {
+            targetTrackIndex = workingTracks.findIndex((t) => t.clips.length === 0);
+          }
+        }
+
+        if (targetTrackIndex === -1) {
+          workingTracks.push({
+            id: 'track_' + Date.now() + '_visual',
+            name: `Video ${workingTracks.filter((t) => getTrackCategory(t) === 'visual').length + 1}`,
+            muted: false,
+            hidden: false,
+            clips: []
+          });
+          targetTrackIndex = workingTracks.length - 1;
         }
       }
 
@@ -644,7 +687,11 @@ export default function App() {
 
     updateTracks((prevTracks) => {
       const workingTracks = [...prevTracks];
-      let targetIdx = targetTrackId ? workingTracks.findIndex((t) => t.id === targetTrackId) : -1;
+      const explicitIdx = targetTrackId ? workingTracks.findIndex((t) => t.id === targetTrackId) : -1;
+      let targetIdx =
+        explicitIdx !== -1 && isTrackCompatibleWithType(workingTracks[explicitIdx], 'text')
+          ? explicitIdx
+          : -1;
 
       if (targetIdx === -1) {
         // Evitar encimar textos sobre pistas de video/audio: preferir pista de texto, pista vacía o crear una nueva
@@ -948,32 +995,39 @@ export default function App() {
 
     updateTracks((prevTracks) => {
       const workingTracks = [...prevTracks];
-      let targetIdx = targetTrackId ? workingTracks.findIndex((t) => t.id === targetTrackId) : -1;
+      const explicitIdx = targetTrackId ? workingTracks.findIndex((t) => t.id === targetTrackId) : -1;
+      let targetIdx =
+        explicitIdx !== -1 && isTrackCompatibleWithType(workingTracks[explicitIdx], 'filter')
+          ? explicitIdx
+          : -1;
 
       if (targetIdx === -1) {
-        // Reutilizar una pista que ya tenga filtros y no se solape en ese instante
+        // Reutilizar una pista dedicada de filtros que no se solape en ese instante
         targetIdx = workingTracks.findIndex(
           (t) =>
-            t.clips.some((c) => c.type === 'filter') &&
+            getTrackCategory(t) === 'filter' &&
             !t.clips.some((c) => finalStart < c.start + c.duration && finalStart + 5.0 > c.start)
         );
       }
 
       if (targetIdx === -1) {
-        // Buscar una pista vacía que no sea la Pista 1 principal (índice 0)
-        targetIdx = workingTracks.findIndex((t, idx) => idx > 0 && t.clips.length === 0);
-      }
-
-      if (targetIdx === -1) {
-        // Crear una nueva pista dedicada para filtros (como en CapCut)
-        workingTracks.push({
+        // Como una pista de filtro solo afecta a las pistas DEBAJO de ella, insertar la nueva pista de filtro
+        // justo ENCIMA de la primera pista visual para que aplique de inmediato al video/fotos de abajo.
+        const firstVisualIdx = workingTracks.findIndex((t) => getTrackCategory(t) === 'visual');
+        const newFilterTrack = {
           id: `track_${Date.now()}_filter`,
-          name: `Filtros ${workingTracks.filter((t) => t.clips.some((c) => c.type === 'filter')).length + 1}`,
+          name: `Filtros ${workingTracks.filter((t) => getTrackCategory(t) === 'filter').length + 1}`,
           muted: false,
           hidden: false,
           clips: []
-        });
-        targetIdx = workingTracks.length - 1;
+        };
+        if (firstVisualIdx !== -1) {
+          workingTracks.splice(firstVisualIdx, 0, newFilterTrack);
+          targetIdx = firstVisualIdx;
+        } else {
+          workingTracks.unshift(newFilterTrack);
+          targetIdx = 0;
+        }
       }
 
       const newFilterClip = {
@@ -1072,6 +1126,11 @@ export default function App() {
     if (!stableTransitionTarget) return;
     updateClipById(stableTransitionTarget.clip.id, { transition: null });
   }, [stableTransitionTarget, updateClipById]);
+
+  const handleRemoveClipTransition = useCallback((clipId) => {
+    if (!clipId) return;
+    updateClipById(clipId, { transition: null });
+  }, [updateClipById]);
 
   const handleChangeTransitionDuration = useCallback((duration) => {
     if (!stableTransitionTarget?.clip.transition) return;
@@ -1203,6 +1262,7 @@ export default function App() {
         onDropTextToTrack={handleAddTextToTimeline}
         onDropFilterToTrack={handleAddFilterToTimeline}
         onDropFilesToTrack={handleDropFilesToTrack}
+        onRemoveClipTransition={handleRemoveClipTransition}
       />
 
       {/* Modales */}

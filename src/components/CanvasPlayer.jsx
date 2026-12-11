@@ -152,6 +152,20 @@ export default function CanvasPlayer({
           if (src.startsWith('http://') || src.startsWith('https://') || src.startsWith('media://')) {
             img.crossOrigin = 'anonymous';
           }
+          // Renderizado GPU directo en capa DOM para respetar el orden exacto de pistas y filtros arriba/abajo
+          img.draggable = false;
+          img.style.position = 'absolute';
+          img.style.inset = '0';
+          img.style.width = '100%';
+          img.style.height = '100%';
+          img.style.objectFit = 'contain';
+          img.style.pointerEvents = 'none';
+          img.style.display = 'none';
+          img.style.transformOrigin = 'center center';
+          img.style.willChange = 'transform, opacity';
+          if (videoLayerRef.current) {
+            videoLayerRef.current.appendChild(img);
+          }
           img.onload = () => {
             renderFrameRef.current?.();
           };
@@ -169,10 +183,10 @@ export default function CanvasPlayer({
             renderFrameRef.current?.();
           }
         }
-      } else if (clip.type === 'video') {
-        const existingV = map.get(clip.id);
-        if (existingV && videoLayerRef.current && existingV.parentNode !== videoLayerRef.current) {
-          videoLayerRef.current.appendChild(existingV);
+      } else if (clip.type === 'video' || clip.type === 'image') {
+        const existingEl = map.get(clip.id);
+        if (existingEl && videoLayerRef.current && existingEl.parentNode !== videoLayerRef.current) {
+          videoLayerRef.current.appendChild(existingEl);
         }
       }
     });
@@ -376,7 +390,7 @@ export default function CanvasPlayer({
         const clip = clips[ci];
         if (time < clip.start || time >= clip.start + clip.duration) continue;
         if (clip.type === 'filter') {
-          activeFilterClips.push(clip);
+          activeFilterClips.push({ clip, trackIndex });
         } else if (clip.type === 'text') {
           activeTexts.push(clip);
         } else if ((clip.type === 'video' || clip.type === 'image') && (!inTransition || !inTransition.has(clip.id))) {
@@ -385,33 +399,50 @@ export default function CanvasPlayer({
       }
     }
 
-    // Orden jerárquico de capas: videos de fondo primero, imágenes (logos, stickers) encima;
-    // a igualdad de tipo, la pista de mayor índice va encima.
-    if (items.length > 1) {
-      items.sort((a, b) => {
-        if (a.type === 'video' && b.type === 'image') return -1;
-        if (a.type === 'image' && b.type === 'video') return 1;
-        return a.trackIndex - b.trackIndex;
-      });
-    }
+    // Orden exacto de capas de arriba a abajo (estilo CapCut / Premiere):
+    // Pista 1 (trackIndex = 0) está ENCIMA; pistas más abajo (trackIndex mayor) están DEBAJO.
+    // Una capa de filtro en trackIndex F SOLO afecta a las pistas visuales que están DEBAJO de ella (clipTrackIndex > F).
+    const totalTracks = tracks.length;
+    const activeFilterEntries = activeFilterClips.map(({ clip, trackIndex }) => {
+      const fp = getClipFilterParams(clip);
+      return {
+        trackIndex,
+        css: buildCssFilter(fp),
+        vignette: fp.vignette
+      };
+    });
 
-    // 1a. Separar videos que pueden reproducirse en capa DOM GPU zero-copy vs elementos que requieren Canvas
+    const getAboveFilterCss = (clipTrackIndex) => {
+      const stack = [];
+      for (let i = 0; i < activeFilterEntries.length; i++) {
+        const fe = activeFilterEntries[i];
+        if (fe.trackIndex < clipTrackIndex && fe.css !== 'none') {
+          stack.push(fe.css);
+        }
+      }
+      return stack;
+    };
+
+    // 1a. Componer videos e imágenes directamente en capa DOM GPU con su zIndex exacto y SOLO los filtros que estén arriba de su pista
     const map = mediaElementsRef.current;
     const videoLayer = videoLayerRef.current;
-    const visibleVideoEls = new Set();
+    const visibleDomEls = new Set();
     const canvasItems = [];
 
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
-      if (item.clip && item.clip.type === 'video' && videoLayer) {
+      if (item.clip && (item.clip.type === 'video' || item.clip.type === 'image') && videoLayer) {
         const clip = item.clip;
         const params = getClipFilterParams(clip);
-        const videoEl = map.get(clip.id) || map.get(normalizeMediaUrl(clip.url, clip.path));
-        if (videoEl && params.vignette <= 0.001) {
-          if (videoEl.parentNode !== videoLayer) {
-            videoLayer.appendChild(videoEl);
+        const mediaEl =
+          map.get(clip.id) ||
+          map.get(normalizeMediaUrl(clip.url, clip.path)) ||
+          (clip.path ? map.get(clip.path) : null);
+        if (mediaEl && params.vignette <= 0.001) {
+          if (mediaEl.parentNode !== videoLayer) {
+            videoLayer.appendChild(mediaEl);
           }
-          visibleVideoEls.add(videoEl);
+          visibleDomEls.add(mediaEl);
 
           const relTime = time - clip.start;
           const anim = calculateClipAnimation(clip, relTime, clip.duration, width, height);
@@ -423,7 +454,7 @@ export default function CanvasPlayer({
           const tyPct = (clip.posY || 0) + (anim.translateY / height) * 100;
 
           const nextDisplay = 'block';
-          const nextZ = String(item.trackIndex + 1);
+          const nextZ = String((totalTracks - item.trackIndex) * 10);
           const nextOpacity = finalAlpha.toFixed(3);
           const nextTransform =
             Math.abs(txPct) < 0.001 &&
@@ -432,67 +463,98 @@ export default function CanvasPlayer({
             Math.abs(finalScale - 1) < 0.0001
               ? 'none'
               : `translate3d(${txPct.toFixed(3)}%, ${tyPct.toFixed(3)}%, 0) rotate(${anim.rotate.toFixed(4)}rad) scale(${finalScale.toFixed(4)})`;
-          const nextFilter = buildCssFilter(params);
 
-          if (videoEl.style.display !== nextDisplay) videoEl.style.display = nextDisplay;
-          if (videoEl.style.zIndex !== nextZ) videoEl.style.zIndex = nextZ;
-          if (videoEl.style.opacity !== nextOpacity) videoEl.style.opacity = nextOpacity;
-          if (videoEl.style.transform !== nextTransform) videoEl.style.transform = nextTransform;
-          if (videoEl.style.filter !== nextFilter) videoEl.style.filter = nextFilter;
+          const ownCss = buildCssFilter(params);
+          const filterParts = [];
+          if (ownCss !== 'none') filterParts.push(ownCss);
+          filterParts.push(...getAboveFilterCss(item.trackIndex));
+          const nextFilter = filterParts.length > 0 ? filterParts.join(' ') : 'none';
+
+          if (mediaEl.style.display !== nextDisplay) mediaEl.style.display = nextDisplay;
+          if (mediaEl.style.zIndex !== nextZ) mediaEl.style.zIndex = nextZ;
+          if (mediaEl.style.opacity !== nextOpacity) mediaEl.style.opacity = nextOpacity;
+          if (mediaEl.style.transform !== nextTransform) mediaEl.style.transform = nextTransform;
+          if (mediaEl.style.filter !== nextFilter) mediaEl.style.filter = nextFilter;
           continue;
         }
       }
       canvasItems.push(item);
     }
 
-    // Ocultar cualquier <video> que no esté visible en este frame (o que esté participando en una transición en Canvas)
+    // Viñetas de capas de filtro posicionadas exactamente en el zIndex de su pista de filtro
+    // (oscurecen solo las pistas de abajo, nunca las fotos/videos que estén en pistas superiores)
     if (videoLayer) {
+      const existingVignettes = Array.from(videoLayer.querySelectorAll('[data-cortex-vignette="1"]'));
+      let vIdx = 0;
+      for (let i = 0; i < activeFilterEntries.length; i++) {
+        const fe = activeFilterEntries[i];
+        if (fe.vignette <= 0.001) continue;
+        // Solo dibujar viñeta si realmente hay algún clip visual en pistas debajo de este filtro
+        const hasVisualBelow = items.some((it) => it.trackIndex > fe.trackIndex);
+        if (!hasVisualBelow) continue;
+
+        let vEl = existingVignettes[vIdx];
+        if (!vEl) {
+          vEl = document.createElement('div');
+          vEl.setAttribute('data-cortex-vignette', '1');
+          vEl.style.position = 'absolute';
+          vEl.style.inset = '0';
+          vEl.style.pointerEvents = 'none';
+          videoLayer.appendChild(vEl);
+        }
+        visibleDomEls.add(vEl);
+        const zVal = String((totalTracks - fe.trackIndex) * 10 + 5);
+        const bgVal = `radial-gradient(ellipse at center, rgba(0,0,0,0) 38%, rgba(0,0,0,${Math.min(0.92, fe.vignette * 0.88).toFixed(3)}) 100%)`;
+        if (vEl.style.display !== 'block') vEl.style.display = 'block';
+        if (vEl.style.zIndex !== zVal) vEl.style.zIndex = zVal;
+        if (vEl.style.background !== bgVal) vEl.style.background = bgVal;
+        vIdx++;
+      }
+
+      // Ocultar cualquier elemento DOM que no esté visible en este frame
       const children = videoLayer.children;
       for (let i = 0; i < children.length; i++) {
         const child = children[i];
-        if (!visibleVideoEls.has(child) && child.style.display !== 'none') {
+        if (!visibleDomEls.has(child) && child.style.display !== 'none') {
           child.style.display = 'none';
         }
       }
+      if (videoLayer.style.filter !== 'none') {
+        videoLayer.style.filter = 'none';
+      }
     }
 
-    // 1b. Capas de filtro estilo CapCut (pistas de ajuste GPU-aceleradas sobre video + imágenes, sin tocar subtítulos)
-    const cssFilterStack = [];
-    const vignetteAmounts = [];
-    for (let i = 0; i < activeFilterClips.length; i++) {
-      const fp = getClipFilterParams(activeFilterClips[i]);
-      const css = buildCssFilter(fp);
-      if (css !== 'none') cssFilterStack.push(css);
-      if (fp.vignette > 0.001) vignetteAmounts.push(fp.vignette);
-    }
-
+    // 1b. Canvas auxiliar (solo para transiciones activas de 0.8s o clips con viñeta individual)
     const supportsCtxFilter = typeof ctx.filter === 'string';
-    const canvasNeedsDraw = canvasItems.length > 0 || vignetteAmounts.length > 0;
-
-    if (!canvasNeedsDraw) {
+    if (canvasItems.length === 0) {
       if (hadMainCanvasContentRef.current) {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         hadMainCanvasContentRef.current = false;
       }
+      if (canvas.style.filter !== 'none') canvas.style.filter = 'none';
     } else {
+      // Ordenar de abajo (trackIndex mayor) hacia arriba (trackIndex menor)
+      canvasItems.sort((a, b) => b.trackIndex - a.trackIndex);
       if (canvas.width !== width || canvas.height !== height) {
         canvas.width = width;
         canvas.height = height;
       }
       ctx.clearRect(0, 0, width, height);
 
+      const canvasCssStack = [];
+      let topCanvasTrack = totalTracks;
+
       for (let i = 0; i < canvasItems.length; i++) {
         const item = canvasItems[i];
+        if (item.trackIndex < topCanvasTrack) topCanvasTrack = item.trackIndex;
         if (item.clip) {
           drawVisualClip(ctx, item.clip, time, width, height);
           if (!supportsCtxFilter) {
             const clipFilter = buildCssFilter(getClipFilterParams(item.clip));
-            if (clipFilter !== 'none') cssFilterStack.push(clipFilter);
+            if (clipFilter !== 'none') canvasCssStack.push(clipFilter);
           }
           continue;
         }
-        // Transición: cada clip se pinta en su capa (el saliente congela su último frame
-        // y el entrante su primero, igual que el tpad=clone de la exportación)
         const { from, to, cut, duration, type } = item.tr;
         const layerA = getLayerCanvas('a', width, height);
         const layerB = getLayerCanvas('b', width, height);
@@ -506,28 +568,12 @@ export default function CanvasPlayer({
         drawTransition(ctx, type, layerA, layerB, progress, width, height);
       }
 
-      for (let i = 0; i < vignetteAmounts.length; i++) {
-        const vAmt = vignetteAmounts[i];
-        ctx.save();
-        const radius = Math.hypot(width / 2, height / 2);
-        const gradient = ctx.createRadialGradient(width / 2, height / 2, 0, width / 2, height / 2, radius);
-        for (let s = 0; s <= 10; s++) {
-          const r = s / 10;
-          gradient.addColorStop(r, `rgba(0,0,0,${vignetteDarkness(vAmt, r).toFixed(4)})`);
-        }
-        ctx.fillStyle = gradient;
-        ctx.fillRect(0, 0, width, height);
-        ctx.restore();
-      }
+      canvasCssStack.push(...getAboveFilterCss(topCanvasTrack));
+      const nextCanvasFilter = canvasCssStack.length > 0 ? canvasCssStack.join(' ') : 'none';
+      const nextCanvasZ = String((totalTracks - topCanvasTrack) * 10 + 2);
+      if (canvas.style.filter !== nextCanvasFilter) canvas.style.filter = nextCanvasFilter;
+      if (canvas.style.zIndex !== nextCanvasZ) canvas.style.zIndex = nextCanvasZ;
       hadMainCanvasContentRef.current = true;
-    }
-
-    const nextLayerFilter = cssFilterStack.length > 0 ? cssFilterStack.join(' ') : 'none';
-    if (videoLayer && videoLayer.style.filter !== nextLayerFilter) {
-      videoLayer.style.filter = nextLayerFilter;
-    }
-    if (canvas.style.filter !== nextLayerFilter) {
-      canvas.style.filter = nextLayerFilter;
     }
 
     // 2. Renderizar Textos y Subtítulos en la capa superior (con caché de firma para evitar repintar 60 veces/s el mismo texto)
@@ -1047,17 +1093,18 @@ export default function CanvasPlayer({
           />
           <canvas
             ref={activeCanvas}
-            className="absolute inset-0 w-full h-full block cursor-pointer"
-            onClick={() => setIsPlaying(!isPlaying)}
+            className="absolute inset-0 w-full h-full block pointer-events-none"
           />
           <canvas
             ref={overlayCanvasRef}
+            style={{ zIndex: 9000 }}
             className="absolute inset-0 w-full h-full block pointer-events-none"
           />
 
           {!isPlaying && (
             <div
               onClick={() => setIsPlaying(true)}
+              style={{ zIndex: 9100 }}
               className="absolute inset-0 flex items-center justify-center cursor-pointer group"
             >
               <div className="w-14 h-14 rounded-full bg-black/50 backdrop-blur-sm border border-white/15 text-slate-100 flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform">

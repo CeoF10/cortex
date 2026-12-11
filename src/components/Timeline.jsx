@@ -23,9 +23,16 @@ import {
   ArrowLeftToLine,
   ArrowRightToLine,
   Shuffle,
-  Wand2
+  Wand2,
+  X
 } from 'lucide-react';
 import { getTrackTransitions, TRANSITION_BY_ID } from '../../shared/effects.mjs';
+import {
+  getTrackCategory,
+  getTrackCategoryMeta,
+  isTrackCompatibleWithType,
+  getDragCategoryFromDataTransfer
+} from '../utils/tracks';
 import { formatTimecode } from '../utils/timeFormat';
 import AudioWaveform from './AudioWaveform';
 import { isTypingTarget } from '../utils/dom';
@@ -45,25 +52,38 @@ const TrackLane = memo(function TrackLane({
   track,
   zoom,
   selectedClipId,
+  selectedTransitionId = null,
   isDropTarget = false,
+  isDropInvalid = false,
   dropTime = null,
   onClipMouseDown,
+  onSelectTransition,
+  onRemoveTransition,
   onTrimStart,
   onAutoExpand
 }) {
   const transitions = useMemo(() => getTrackTransitions(track), [track]);
+  const trackCategory = getTrackCategory(track);
+  const categoryMeta = getTrackCategoryMeta(trackCategory);
 
   return (
     <div
       data-track-id={track.id}
       className={`h-14 border-b border-[#1f1f28] relative transition-colors ${
-        isDropTarget
+        isDropInvalid
+          ? 'bg-red-500/15 ring-1 ring-inset ring-red-400/70'
+          : isDropTarget
           ? 'bg-cyan-500/15 ring-1 ring-inset ring-cyan-400/60'
           : 'bg-[#121217]/40 hover:bg-[#15151c]/60'
       }`}
     >
+      {isDropInvalid && (
+        <div className="absolute right-3 top-1/2 -translate-y-1/2 z-40 pointer-events-none px-2 py-0.5 rounded bg-red-950/90 border border-red-400/60 text-red-200 text-[10px] font-semibold shadow-md">
+          Pista exclusiva de {categoryMeta.label}
+        </div>
+      )}
       {/* Indicador visual del punto exacto donde caerá el elemento arrastrado */}
-      {isDropTarget && dropTime !== null && (
+      {isDropTarget && !isDropInvalid && dropTime !== null && (
         <div
           style={{ left: `${dropTime * zoom}px` }}
           className="absolute top-0 bottom-0 z-40 pointer-events-none flex flex-col items-center -translate-x-1/2"
@@ -74,19 +94,48 @@ const TrackLane = memo(function TrackLane({
           <div className="w-[2px] flex-1 bg-cyan-400 shadow-[0_0_8px_#22d3ee]" />
         </div>
       )}
-      {/* Marcadores de transición en cada corte */}
-      {transitions.map((tr) => (
-        <div
-          key={'tr_' + tr.to.id}
-          style={{ left: `${tr.cut * zoom}px`, width: `${Math.max(14, tr.duration * zoom)}px` }}
-          onMouseDown={(e) => onClipMouseDown(e, tr.to, track.id)}
-          onClick={(e) => e.stopPropagation()}
-          title={`Transición: ${TRANSITION_BY_ID.get(tr.type)?.name || tr.type} (${tr.duration.toFixed(1)}s)`}
-          className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 h-5 z-30 rounded-full bg-cyan-400/90 hover:bg-cyan-300 border border-white/70 shadow-md flex items-center justify-center cursor-pointer"
-        >
-          <Shuffle className="w-3 h-3 text-black" />
-        </div>
-      ))}
+      {/* Marcadores de transición en cada corte (clic para seleccionar, × o clic derecho o Supr para borrar) */}
+      {transitions.map((tr) => {
+        const isTrSelected = selectedTransitionId === tr.to.id;
+        return (
+          <div
+            key={'tr_' + tr.to.id}
+            style={{ left: `${tr.cut * zoom}px`, minWidth: '28px', width: `${Math.max(28, tr.duration * zoom)}px` }}
+            onMouseDown={(e) => {
+              e.stopPropagation();
+              onSelectTransition?.(tr.to, track.id);
+            }}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onRemoveTransition?.(tr.to.id);
+            }}
+            title={`Transición: ${TRANSITION_BY_ID.get(tr.type)?.name || tr.type} (${tr.duration.toFixed(1)}s) — Clic en ×, clic derecho o Supr para quitar`}
+            className={`group/tr absolute top-1/2 -translate-x-1/2 -translate-y-1/2 h-6 z-30 rounded-full border shadow-md flex items-center justify-center gap-0.5 px-1 cursor-pointer transition-all ${
+              isTrSelected
+                ? 'bg-amber-400 border-white ring-2 ring-amber-300/80 text-black scale-105'
+                : 'bg-cyan-400/95 hover:bg-cyan-300 border-white/80 text-black'
+            }`}
+          >
+            <Shuffle className="w-3 h-3 text-black flex-shrink-0" />
+            <button
+              type="button"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemoveTransition?.(tr.to.id);
+              }}
+              title="Quitar transición"
+              className={`w-3.5 h-3.5 rounded-full bg-black/75 hover:bg-red-600 text-white flex items-center justify-center flex-shrink-0 transition-opacity ${
+                isTrSelected ? 'opacity-100' : 'opacity-80 group-hover/tr:opacity-100'
+              }`}
+            >
+              <X className="w-2.5 h-2.5" />
+            </button>
+          </div>
+        );
+      })}
       {track.clips.map((clip) => {
         const left = clip.start * zoom;
         const actualWidth = clip.duration * zoom;
@@ -267,7 +316,8 @@ export default function Timeline({
   onDropMediaToTrack,
   onDropTextToTrack,
   onDropFilterToTrack,
-  onDropFilesToTrack
+  onDropFilesToTrack,
+  onRemoveClipTransition
 }) {
   const containerRef = useRef(null);
 
@@ -289,9 +339,11 @@ export default function Timeline({
   const [isPanning, setIsPanning] = useState(false);
   const panStartRef = useRef({ x: 0, scrollLeft: 0 });
   const [isScrubbing, setIsScrubbing] = useState(false);
-  const [draggingClip, setDraggingClip] = useState(null); // { id, trackId, initialMouseX, initialStart, duration }
+  const [draggingClip, setDraggingClip] = useState(null); // { id, trackId, clipType, initialMouseX, initialStart, duration }
   const [dragTargetTrackId, setDragTargetTrackId] = useState(null);
-  const [dropTarget, setDropTarget] = useState(null); // { trackId, time } al arrastrar desde Medios / Texto / Archivos
+  const [dragInvalidTrackId, setDragInvalidTrackId] = useState(null);
+  const [selectedTransitionId, setSelectedTransitionId] = useState(null);
+  const [dropTarget, setDropTarget] = useState(null); // { trackId, time, invalid } al arrastrar desde Medios / Texto / Archivos
   const [trimmingClip, setTrimmingClip] = useState(null); // { id, trackId, edge, initialMouseX, initialStart, initialDuration, initialOffset }
 
   // Modo Magnético: pegado automático al cortar, eliminar o mover clips (activo por defecto)
@@ -394,8 +446,18 @@ export default function Timeline({
       const trackId = getTrackIdAtClientY(e.clientY);
       if (!trackId) return;
       const time = getTimeAtClientX(e.clientX, true);
+      const dragCat = getDragCategoryFromDataTransfer(e.dataTransfer);
+      const hoveredTrack = tracksRef.current.find((t) => t.id === trackId);
+      const invalid = Boolean(
+        dragCat && hoveredTrack && !isTrackCompatibleWithType(hoveredTrack, dragCat === 'visual' ? 'video' : dragCat)
+      );
+      if (invalid) {
+        e.dataTransfer.dropEffect = 'none';
+      }
       setDropTarget((prev) =>
-        prev && prev.trackId === trackId && prev.time === time ? prev : { trackId, time }
+        prev && prev.trackId === trackId && prev.time === time && prev.invalid === invalid
+          ? prev
+          : { trackId, time, invalid }
       );
     },
     [getTrackIdAtClientY, getTimeAtClientX]
@@ -511,10 +573,12 @@ export default function Timeline({
 
     const handleWheel = (e) => {
       if (e.ctrlKey || e.metaKey) {
-        // Zoom con anclaje al puntero
+        // Zoom con anclaje al puntero (siempre avanza/retrocede al menos 1 paso incluso cuando zoom=1)
         e.preventDefault();
-        const factor = e.deltaY < 0 ? 1.18 : 0.82;
-        const nextZoom = Math.max(1, Math.min(180, Math.round(zoom * factor)));
+        const nextZoom =
+          e.deltaY < 0
+            ? Math.min(180, Math.max(zoom + 1, Math.round(zoom * 1.2)))
+            : Math.max(1, Math.min(zoom - 1, Math.round(zoom * 0.82)));
         if (nextZoom === zoom) return;
 
         const rect = container.getBoundingClientRect();
@@ -655,6 +719,7 @@ export default function Timeline({
 
     if (e.button === 0) {
       setSelectedClipId(null);
+      setSelectedTransitionId(null);
       setIsScrubbing(true);
       updatePlayheadPosition(e);
     }
@@ -716,15 +781,37 @@ export default function Timeline({
   const handleClipMouseDown = useCallback((e, clip, trackId) => {
     if (e.button !== 0) return; // botón central: dejar que el contenedor haga paneo
     e.stopPropagation();
+    setSelectedTransitionId(null);
     setSelectedClipId(clip.id);
     setDraggingClip({
       id: clip.id,
       trackId,
+      clipType: clip.type,
       initialMouseX: e.clientX,
       initialStart: clip.start,
       duration: clip.duration
     });
   }, [setSelectedClipId]);
+
+  const handleSelectTransition = useCallback((toClip) => {
+    setSelectedClipId(toClip.id);
+    setSelectedTransitionId(toClip.id);
+  }, [setSelectedClipId]);
+
+  const handleRemoveTransitionById = useCallback((clipId) => {
+    if (!clipId) return;
+    if (onRemoveClipTransition) {
+      onRemoveClipTransition(clipId);
+    } else {
+      setTracks((prev) =>
+        prev.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => (c.id === clipId ? { ...c, transition: null } : c))
+        }))
+      );
+    }
+    setSelectedTransitionId((prev) => (prev === clipId ? null : prev));
+  }, [onRemoveClipTransition, setTracks]);
 
   // Inicio de recorte por el borde izquierdo o derecho
   const handleTrimStart = useCallback((e, clip, trackId, edge) => {
@@ -887,10 +974,25 @@ export default function Timeline({
           });
         }
 
-        // Detectar la pista exacta por coordenada Y del puntero (nunca vuelve por error a la pista original)
+        // Detectar la pista exacta por coordenada Y y validar compatibilidad estricta de tipo
+        // (pistas de audio solo aceptan audio; pistas de video/imagen solo video/imagen; texto solo texto; filtro solo filtros).
         const resolvedTrackId = getTrackIdAtClientY(e.clientY);
+        const hoveredTrack = resolvedTrackId
+          ? tracksRef.current.find((t) => t.id === resolvedTrackId)
+          : null;
+        const canDropOnHovered =
+          hoveredTrack &&
+          (hoveredTrack.clips.some((c) => c.id === draggingClip.id) ||
+            isTrackCompatibleWithType(hoveredTrack, draggingClip.clipType));
+
         if (resolvedTrackId) {
-          setDragTargetTrackId((prev) => (prev === resolvedTrackId ? prev : resolvedTrackId));
+          if (canDropOnHovered) {
+            setDragTargetTrackId((prev) => (prev === resolvedTrackId ? prev : resolvedTrackId));
+            setDragInvalidTrackId((prev) => (prev === null ? prev : null));
+          } else {
+            setDragInvalidTrackId((prev) => (prev === resolvedTrackId ? prev : resolvedTrackId));
+            setDragTargetTrackId((prev) => (prev === null ? prev : null));
+          }
         }
 
         setTracks((prevTracks) => {
@@ -899,9 +1001,11 @@ export default function Timeline({
           const clipObj = sourceTrack.clips.find((c) => c.id === draggingClip.id);
           if (!clipObj) return prevTracks;
 
+          const candidateTrack = resolvedTrackId ? prevTracks.find((t) => t.id === resolvedTrackId) : null;
           const targetTrackId =
-            resolvedTrackId && prevTracks.some((t) => t.id === resolvedTrackId)
-              ? resolvedTrackId
+            candidateTrack &&
+            (candidateTrack.id === sourceTrack.id || isTrackCompatibleWithType(candidateTrack, clipObj.type))
+              ? candidateTrack.id
               : sourceTrack.id;
 
           const roundedStart = Math.round(newStart * 100) / 100;
@@ -1093,6 +1197,7 @@ export default function Timeline({
       setIsScrubbing(false);
       setDraggingClip(null);
       setDragTargetTrackId(null);
+      setDragInvalidTrackId(null);
       setTrimmingClip(null);
       setIsSnappingPlayhead(false);
       setIsPanning(false);
@@ -1431,7 +1536,11 @@ export default function Timeline({
       if (isTypingTarget(e.target)) return;
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
-        handleDeleteClip();
+        if (selectedTransitionId) {
+          handleRemoveTransitionById(selectedTransitionId);
+        } else {
+          handleDeleteClip();
+        }
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'b' || e.key === 'B')) {
         e.preventDefault();
         handleSplit(true); // Cortar todas las partes
@@ -1455,6 +1564,7 @@ export default function Timeline({
         handleTrimToPlayhead('right');
       } else if (e.key === 'Escape') {
         setSelectedClipId(null);
+        setSelectedTransitionId(null);
       } else if (e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
         e.preventDefault();
         handleFitTimeline();
@@ -1472,15 +1582,15 @@ export default function Timeline({
         handleJumpNextCut();
       } else if (!e.ctrlKey && !e.metaKey && (e.key === '+' || e.key === '=')) {
         e.preventDefault();
-        applyZoomWithAnchor((z) => Math.min(180, Math.max(1, Math.round(z * 1.3))));
+        applyZoomWithAnchor((z) => Math.min(180, Math.max(z + 2, Math.round(z * 1.35))));
       } else if (!e.ctrlKey && !e.metaKey && e.key === '-') {
         e.preventDefault();
-        applyZoomWithAnchor((z) => Math.max(1, Math.round(z * 0.75)));
+        applyZoomWithAnchor((z) => Math.max(1, Math.min(z - 1, Math.round(z * 0.75))));
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedClipId, currentTime, tracks, isMagnetic, applyZoomWithAnchor, handleFitTimeline, handleGoToStart, handleGoToEnd, handleJumpNextCut, handleJumpPrevCut]);
+  }, [selectedClipId, selectedTransitionId, currentTime, tracks, isMagnetic, applyZoomWithAnchor, handleFitTimeline, handleGoToStart, handleGoToEnd, handleJumpNextCut, handleJumpPrevCut, handleRemoveTransitionById]);
 
   return (
     <div
@@ -1524,13 +1634,19 @@ export default function Timeline({
           </button>
 
           <button
-            onClick={handleDeleteClip}
-            disabled={!selectedClipId}
-            title={isMagnetic ? "Eliminar clip y pegar automáticamente los siguientes (Supr)" : "Eliminar clip seleccionado (Supr)"}
+            onClick={() => (selectedTransitionId ? handleRemoveTransitionById(selectedTransitionId) : handleDeleteClip())}
+            disabled={!selectedClipId && !selectedTransitionId}
+            title={
+              selectedTransitionId
+                ? 'Quitar transición seleccionada (Supr)'
+                : isMagnetic
+                ? 'Eliminar clip y pegar automáticamente los siguientes (Supr)'
+                : 'Eliminar clip seleccionado (Supr)'
+            }
             className="flex items-center space-x-1.5 px-2.5 py-1 rounded bg-[#202027] hover:bg-red-500 hover:text-white text-gray-300 disabled:opacity-30 text-xs font-medium transition-colors"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span>Eliminar</span>
+            <span>{selectedTransitionId ? 'Quitar Transición' : 'Eliminar'}</span>
           </button>
 
           <button
@@ -1602,7 +1718,8 @@ export default function Timeline({
         {/* Zoom Completo con Botones y Ajuste Automático a Pantalla (Con Anclaje al Cabezal) */}
         <div className="flex items-center space-x-1.5">
           <button
-            onClick={() => applyZoomWithAnchor((z) => Math.max(1, Math.round(z * 0.75)))}
+            type="button"
+            onClick={() => applyZoomWithAnchor((z) => Math.max(1, Math.min(z - 1, Math.round(z * 0.75))))}
             title="Alejar zoom (-)"
             className="p-1.5 rounded hover:bg-[#202027] text-gray-400 hover:text-white transition-colors"
           >
@@ -1621,7 +1738,8 @@ export default function Timeline({
           />
 
           <button
-            onClick={() => applyZoomWithAnchor((z) => Math.min(180, Math.max(1, Math.round(z * 1.3))))}
+            type="button"
+            onClick={() => applyZoomWithAnchor((z) => Math.min(180, Math.max(z + 2, Math.round(z * 1.35))))}
             title="Acercar zoom (+)"
             className="p-1.5 rounded hover:bg-[#202027] text-gray-400 hover:text-white transition-colors"
           >
@@ -1679,19 +1797,29 @@ export default function Timeline({
           </div>
 
           {/* Lista de cabeceras de cada pista */}
-          {tracks.map((track, idx) => {
+          {tracks.map((track) => {
+            const trackCat = getTrackCategory(track);
+            const catMeta = getTrackCategoryMeta(trackCat);
+            const isInvalidTrack =
+              dragInvalidTrackId === track.id || (dropTarget?.trackId === track.id && dropTarget?.invalid);
             const isHighlightedTrack =
-              dropTarget?.trackId === track.id || dragTargetTrackId === track.id;
+              !isInvalidTrack && (dropTarget?.trackId === track.id || dragTargetTrackId === track.id);
             return (
             <div
               key={track.id}
               onDragOver={(e) => {
                 if (!isSupportedExternalDrag(e.dataTransfer)) return;
                 e.preventDefault();
-                e.dataTransfer.dropEffect = 'copy';
+                const dragCat = getDragCategoryFromDataTransfer(e.dataTransfer);
+                const invalid = Boolean(
+                  dragCat && !isTrackCompatibleWithType(track, dragCat === 'visual' ? 'video' : dragCat)
+                );
+                e.dataTransfer.dropEffect = invalid ? 'none' : 'copy';
                 const t = Math.round(currentTimeRef.current * 100) / 100;
                 setDropTarget((prev) =>
-                  prev && prev.trackId === track.id && prev.time === t ? prev : { trackId: track.id, time: t }
+                  prev && prev.trackId === track.id && prev.time === t && prev.invalid === invalid
+                    ? prev
+                    : { trackId: track.id, time: t, invalid }
                 );
               }}
               onDragLeave={(e) => {
@@ -1701,15 +1829,22 @@ export default function Timeline({
               }}
               onDrop={(e) => handleTrackAreaDrop(e, track.id, Math.round(currentTimeRef.current * 100) / 100)}
               className={`h-14 border-b border-[#23232c] flex items-center justify-between px-2 text-xs font-medium flex-shrink-0 transition-colors ${
-                isHighlightedTrack
+                isInvalidTrack
+                  ? 'bg-red-500/20 border-l-2 border-l-red-400'
+                  : isHighlightedTrack
                   ? 'bg-cyan-500/20 border-l-2 border-l-cyan-400'
                   : 'bg-[#17171e]/60'
               }`}
             >
-              <div className="flex items-center space-x-1.5 truncate flex-1 min-w-0 mr-1">
-                <Layers className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
-                <span className={`font-semibold truncate text-[11px] ${track.hidden ? 'text-gray-500 line-through' : 'text-gray-200'}`}>
-                  {track.name}
+              <div className="flex flex-col justify-center truncate flex-1 min-w-0 mr-1">
+                <div className="flex items-center space-x-1.5 truncate">
+                  <Layers className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
+                  <span className={`font-semibold truncate text-[11px] ${track.hidden ? 'text-gray-500 line-through' : 'text-gray-200'}`}>
+                    {track.name}
+                  </span>
+                </div>
+                <span className={`self-start mt-0.5 text-[9px] px-1.5 py-0 rounded border font-medium leading-tight ${catMeta.colorClass}`}>
+                  {catMeta.short}
                 </span>
               </div>
 
@@ -1799,20 +1934,28 @@ export default function Timeline({
               ))}
             </div>
 
-            {/* 2. Pistas Universales */}
-            {tracks.map((track) => (
-              <TrackLane
-                key={track.id}
-                track={track}
-                zoom={zoom}
-                selectedClipId={trackSelection.get(track.id) || null}
-                isDropTarget={dropTarget?.trackId === track.id || dragTargetTrackId === track.id}
-                dropTime={dropTarget?.trackId === track.id ? dropTarget.time : null}
-                onClipMouseDown={handleClipMouseDown}
-                onTrimStart={handleTrimStart}
-                onAutoExpand={handleAutoExpandToEnd}
-              />
-            ))}
+            {/* 2. Pistas por Categoría (Visual, Audio, Texto, Filtros) */}
+            {tracks.map((track) => {
+              const isInvalid =
+                dragInvalidTrackId === track.id || (dropTarget?.trackId === track.id && dropTarget?.invalid);
+              return (
+                <TrackLane
+                  key={track.id}
+                  track={track}
+                  zoom={zoom}
+                  selectedClipId={trackSelection.get(track.id) || null}
+                  selectedTransitionId={selectedTransitionId}
+                  isDropTarget={!isInvalid && (dropTarget?.trackId === track.id || dragTargetTrackId === track.id)}
+                  isDropInvalid={isInvalid}
+                  dropTime={dropTarget?.trackId === track.id && !dropTarget?.invalid ? dropTarget.time : null}
+                  onClipMouseDown={handleClipMouseDown}
+                  onSelectTransition={handleSelectTransition}
+                  onRemoveTransition={handleRemoveTransitionById}
+                  onTrimStart={handleTrimStart}
+                  onAutoExpand={handleAutoExpandToEnd}
+                />
+              );
+            })}
 
             {/* Guía Magnética Inteligente con Tooltip al llegar exactamente al final del Audio, Video u otro Clip */}
             {snapGuide && (

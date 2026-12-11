@@ -759,7 +759,6 @@ struct TransitionEntry {
 
 struct VisualUnit {
     clips: Vec<CleanClip>,
-    unit_type: String,
     track_index: usize,
 }
 
@@ -927,7 +926,6 @@ where
         if !transition_out.contains_key(&clip.id) {
             units.push(VisualUnit {
                 clips: vec![clip.clone()],
-                unit_type: clip.clip_type.clone(),
                 track_index: clip.track_index,
             });
             continue;
@@ -949,38 +947,58 @@ where
         }
         units.push(VisualUnit {
             clips: chain,
-            unit_type: clip.clip_type.clone(),
             track_index: clip.track_index,
         });
     }
 
-    units.sort_by(|a, b| {
-        if a.unit_type == "video" && b.unit_type == "image" {
-            std::cmp::Ordering::Less
-        } else if a.unit_type == "image" && b.unit_type == "video" {
-            std::cmp::Ordering::Greater
-        } else {
-            a.track_index.cmp(&b.track_index)
+    // Componer todas las capas visuales y de filtro en orden estricto de pistas de ABAJO hacia ARRIBA
+    // (track_index mayor = detrás, track_index 0 = delante), igual que CapCut y la vista previa:
+    // una pista de filtro solo afecta a las pistas visuales que estén DEBAJO de ella (track_index mayor).
+    enum CompositeStep {
+        Visual(VisualUnit),
+        Filter(CleanClip),
+    }
+
+    impl CompositeStep {
+        fn track_index(&self) -> usize {
+            match self {
+                CompositeStep::Visual(u) => u.track_index,
+                CompositeStep::Filter(f) => f.track_index,
+            }
         }
+        fn start_time(&self) -> f64 {
+            match self {
+                CompositeStep::Visual(u) => u.clips.first().map(|c| c.start).unwrap_or(0.0),
+                CompositeStep::Filter(f) => f.start,
+            }
+        }
+    }
+
+    let mut composite_steps: Vec<CompositeStep> = units.into_iter().map(CompositeStep::Visual).collect();
+    composite_steps.extend(filter_layer_clips.into_iter().map(CompositeStep::Filter));
+    composite_steps.sort_by(|a, b| {
+        b.track_index()
+            .cmp(&a.track_index())
+            .then_with(|| a.start_time().total_cmp(&b.start_time()))
     });
 
-    // Ruta rápida de video base directo: si la primera capa visual es un video a pantalla completa desde t=0
-    // sin animaciones ni opacidad parcial, evitamos generar el lienzo negro sintético y el overlay RGBA completo.
-    let use_direct_base = units.first().is_some_and(|u| {
-        if u.clips.len() != 1 {
-            return false;
+    // Ruta rápida de video base directo: si la capa más profunda (primera en componerse) es un video
+    // a pantalla completa desde t=0 sin animaciones ni opacidad parcial, evitamos el lienzo negro y el overlay RGBA.
+    let use_direct_base = matches!(
+        composite_steps.first(),
+        Some(CompositeStep::Visual(u)) if u.clips.len() == 1 && {
+            let c = &u.clips[0];
+            c.clip_type == "video"
+                && c.start <= 0.01
+                && c.duration >= safe_total_duration - 0.05
+                && (c.scale - 1.0).abs() < 0.0001
+                && c.pos_x.abs() < 0.001
+                && c.pos_y.abs() < 0.001
+                && c.opacity >= 0.999
+                && c.anim_in == "none"
+                && c.anim_out == "none"
         }
-        let c = &u.clips[0];
-        c.clip_type == "video"
-            && c.start <= 0.01
-            && c.duration >= safe_total_duration - 0.05
-            && (c.scale - 1.0).abs() < 0.0001
-            && c.pos_x.abs() < 0.001
-            && c.pos_y.abs() < 0.001
-            && c.opacity >= 0.999
-            && c.anim_in == "none"
-            && c.anim_out == "none"
-    });
+    );
 
     let mut inputs: Vec<String> = Vec::new();
     let mut filter_parts: Vec<String> = Vec::new();
@@ -1101,151 +1119,152 @@ where
         cfg
     };
 
-    for (u, unit) in units.iter().enumerate() {
-        let out_tag = format!("vis_stage_{u}");
-        if u == 0 && use_direct_base {
-            let clip = &unit.clips[0];
-            let idx = *clip_input_map.get(&clip.id).unwrap_or(&0);
-            let trim_start = if pre_seeked_ids.contains(&clip.id) {
-                0.0
-            } else {
-                clip.offset
-            };
-            let mut f = vec![
-                format!("trim=start={trim_start}:duration={}", clip.duration),
-                "setpts=PTS-STARTPTS".to_string(),
-                format!("fps={fps}"),
-                format!("scale={width}:{height}:force_original_aspect_ratio=decrease"),
-                format!("pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"),
-            ];
-            let fp = compute_filter_params(
-                clip.filter_id.as_deref(),
-                clip.filter_intensity,
-                clip.brightness,
-                clip.contrast,
-                clip.saturate,
-                clip.hue,
-                clip.blur,
-                clip.vignette,
-            );
-            let fp_chain = build_ffmpeg_filter_chain(fp, blur_scale);
-            if !fp_chain.is_empty() {
-                f.push("format=rgba".to_string());
-                f.extend(fp_chain);
-            }
-            filter_parts.push(format!("[{idx}:v]{}[{out_tag}]", f.join(",")));
-            current_video_out = out_tag;
-            continue;
-        }
-        if unit.clips.len() == 1 {
-            let clip = &unit.clips[0];
-            let clip_tag = format!("vis_clip_{u}");
-            let shifted_tag = format!("vis_shift_{u}");
-            let cfg = build_clip_stream(clip, &clip_tag, false, false, &mut filter_parts);
-            filter_parts.push(format!("[{clip_tag}]setpts=PTS+{:.3}/TB[{shifted_tag}]", cfg.start));
-            filter_parts.push(format!(
-                "[{current_video_out}][{shifted_tag}]overlay=x='{}':y='{}':eof_action=pass:enable='between(t,{},{})'[{out_tag}]",
-                cfg.x_expr, cfg.y_expr, cfg.start, cfg.end
-            ));
-            current_video_out = out_tag;
-            continue;
-        }
+    let mut has_visual_below = false;
+    for (step_idx, step) in composite_steps.iter().enumerate() {
+        match step {
+            CompositeStep::Visual(unit) => {
+                let u = step_idx;
+                let out_tag = format!("vis_stage_{u}");
+                has_visual_below = true;
+                if step_idx == 0 && use_direct_base {
+                    let clip = &unit.clips[0];
+                    let idx = *clip_input_map.get(&clip.id).unwrap_or(&0);
+                    let trim_start = if pre_seeked_ids.contains(&clip.id) {
+                        0.0
+                    } else {
+                        clip.offset
+                    };
+                    let mut f = vec![
+                        format!("trim=start={trim_start}:duration={}", clip.duration),
+                        "setpts=PTS-STARTPTS".to_string(),
+                        format!("fps={fps}"),
+                        format!("scale={width}:{height}:force_original_aspect_ratio=decrease"),
+                        format!("pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"),
+                    ];
+                    let fp = compute_filter_params(
+                        clip.filter_id.as_deref(),
+                        clip.filter_intensity,
+                        clip.brightness,
+                        clip.contrast,
+                        clip.saturate,
+                        clip.hue,
+                        clip.blur,
+                        clip.vignette,
+                    );
+                    let fp_chain = build_ffmpeg_filter_chain(fp, blur_scale);
+                    if !fp_chain.is_empty() {
+                        f.push("format=rgba".to_string());
+                        f.extend(fp_chain);
+                    }
+                    filter_parts.push(format!("[{idx}:v]{}[{out_tag}]", f.join(",")));
+                    current_video_out = out_tag;
+                    continue;
+                }
+                if unit.clips.len() == 1 {
+                    let clip = &unit.clips[0];
+                    let clip_tag = format!("vis_clip_{u}");
+                    let shifted_tag = format!("vis_shift_{u}");
+                    let cfg = build_clip_stream(clip, &clip_tag, false, false, &mut filter_parts);
+                    filter_parts.push(format!("[{clip_tag}]setpts=PTS+{:.3}/TB[{shifted_tag}]", cfg.start));
+                    filter_parts.push(format!(
+                        "[{current_video_out}][{shifted_tag}]overlay=x='{}':y='{}':eof_action=pass:enable='between(t,{},{})'[{out_tag}]",
+                        cfg.x_expr, cfg.y_expr, cfg.start, cfg.end
+                    ));
+                    current_video_out = out_tag;
+                    continue;
+                }
 
-        let mut full_tags = Vec::new();
-        let mut lengths = Vec::new();
-        for (i, clip) in unit.clips.iter().enumerate() {
-            let clip_tag = format!("vis_c{u}_{i}");
-            let base_tag = format!("vis_base{u}_{i}");
-            let full_tag = format!("vis_full{u}_{i}");
-            let cfg = build_clip_stream(clip, &clip_tag, true, true, &mut filter_parts);
-            let pre = transition_in.get(&clip.id).map(|t| t.duration / 2.0).unwrap_or(0.0);
-            let post = transition_out.get(&clip.id).map(|t| t.duration / 2.0).unwrap_or(0.0);
+                let mut full_tags = Vec::new();
+                let mut lengths = Vec::new();
+                for (i, clip) in unit.clips.iter().enumerate() {
+                    let clip_tag = format!("vis_c{u}_{i}");
+                    let base_tag = format!("vis_base{u}_{i}");
+                    let full_tag = format!("vis_full{u}_{i}");
+                    let cfg = build_clip_stream(clip, &clip_tag, true, true, &mut filter_parts);
+                    let pre = transition_in.get(&clip.id).map(|t| t.duration / 2.0).unwrap_or(0.0);
+                    let post = transition_out.get(&clip.id).map(|t| t.duration / 2.0).unwrap_or(0.0);
 
-            filter_parts.push(format!(
-                "color=c=black@0.0:s={width}x{height}:r={fps}:d={:.3},format=rgba[{base_tag}]",
-                clip.duration
-            ));
-            let pad = if pre > 0.0 || post > 0.0 {
-                format!(",tpad=start_duration={pre:.3}:start_mode=clone:stop_duration={post:.3}:stop_mode=clone")
-            } else {
-                String::new()
-            };
-            filter_parts.push(format!(
-                "[{base_tag}][{clip_tag}]overlay=x='{}':y='{}':eof_action=pass:format=rgb,format=rgba{pad},settb=AVTB[{full_tag}]",
-                cfg.x_expr, cfg.y_expr
-            ));
-            full_tags.push(full_tag);
-            lengths.push(pre + clip.duration + post);
-        }
+                    filter_parts.push(format!(
+                        "color=c=black@0.0:s={width}x{height}:r={fps}:d={:.3},format=rgba[{base_tag}]",
+                        clip.duration
+                    ));
+                    let pad = if pre > 0.0 || post > 0.0 {
+                        format!(",tpad=start_duration={pre:.3}:start_mode=clone:stop_duration={post:.3}:stop_mode=clone")
+                    } else {
+                        String::new()
+                    };
+                    filter_parts.push(format!(
+                        "[{base_tag}][{clip_tag}]overlay=x='{}':y='{}':eof_action=pass:format=rgb,format=rgba{pad},settb=AVTB[{full_tag}]",
+                        cfg.x_expr, cfg.y_expr
+                    ));
+                    full_tags.push(full_tag);
+                    lengths.push(pre + clip.duration + post);
+                }
 
-        let mut acc_tag = full_tags[0].clone();
-        let mut acc_len = lengths[0];
-        for i in 1..full_tags.len() {
-            if let Some(tr) = transition_in.get(&unit.clips[i].id) {
-                let xf_tag = format!("vis_xf{u}_{i}");
-                let offset = (acc_len - tr.duration).max(0.0);
+                let mut acc_tag = full_tags[0].clone();
+                let mut acc_len = lengths[0];
+                for i in 1..full_tags.len() {
+                    if let Some(tr) = transition_in.get(&unit.clips[i].id) {
+                        let xf_tag = format!("vis_xf{u}_{i}");
+                        let offset = (acc_len - tr.duration).max(0.0);
+                        filter_parts.push(format!(
+                            "[{acc_tag}][{}]xfade=transition={}:duration={:.3}:offset={offset:.3}[{xf_tag}]",
+                            full_tags[i], tr.xfade, tr.duration
+                        ));
+                        acc_tag = xf_tag;
+                        acc_len = acc_len + lengths[i] - tr.duration;
+                    }
+                }
+
+                let chain_start = unit.clips[0].start;
+                let last = unit.clips.last().unwrap();
+                let chain_end = last.start + last.duration;
+                let shifted_tag = format!("vis_chain{u}");
+                filter_parts.push(format!("[{acc_tag}]setpts=PTS-STARTPTS+{chain_start:.3}/TB[{shifted_tag}]"));
                 filter_parts.push(format!(
-                    "[{acc_tag}][{}]xfade=transition={}:duration={:.3}:offset={offset:.3}[{xf_tag}]",
-                    full_tags[i], tr.xfade, tr.duration
+                    "[{current_video_out}][{shifted_tag}]overlay=x=0:y=0:eof_action=pass:enable='between(t,{chain_start},{chain_end})'[{out_tag}]"
                 ));
-                acc_tag = xf_tag;
-                acc_len = acc_len + lengths[i] - tr.duration;
+                current_video_out = out_tag;
             }
-        }
-
-        let chain_start = unit.clips[0].start;
-        let last = unit.clips.last().unwrap();
-        let chain_end = last.start + last.duration;
-        let shifted_tag = format!("vis_chain{u}");
-        filter_parts.push(format!("[{acc_tag}]setpts=PTS-STARTPTS+{chain_start:.3}/TB[{shifted_tag}]"));
-        filter_parts.push(format!(
-            "[{current_video_out}][{shifted_tag}]overlay=x=0:y=0:eof_action=pass:enable='between(t,{chain_start},{chain_end})'[{out_tag}]"
-        ));
-        current_video_out = out_tag;
-    }
-
-    // Capas de filtro estilo CapCut (se aplican sobre el video en su rango exacto, antes de subtítulos)
-    if !filter_layer_clips.is_empty() {
-        filter_layer_clips.sort_by(|a, b| {
-            a.track_index
-                .cmp(&b.track_index)
-                .then_with(|| a.start.total_cmp(&b.start))
-        });
-        for (fi, fc) in filter_layer_clips.iter().enumerate() {
-            let fp = compute_filter_params(
-                fc.filter_id.as_deref(),
-                fc.filter_intensity,
-                fc.brightness,
-                fc.contrast,
-                fc.saturate,
-                fc.hue,
-                fc.blur,
-                fc.vignette,
-            );
-            let chain = build_ffmpeg_filter_chain(fp, blur_scale);
-            if chain.is_empty() {
-                continue;
+            CompositeStep::Filter(fc) => {
+                // Si no hay ninguna capa visual debajo de este filtro, no hay nada que filtrar
+                if !has_visual_below {
+                    continue;
+                }
+                let fp = compute_filter_params(
+                    fc.filter_id.as_deref(),
+                    fc.filter_intensity,
+                    fc.brightness,
+                    fc.contrast,
+                    fc.saturate,
+                    fc.hue,
+                    fc.blur,
+                    fc.vignette,
+                );
+                let chain = build_ffmpeg_filter_chain(fp, blur_scale);
+                if chain.is_empty() {
+                    continue;
+                }
+                let start = fc.start;
+                let end = fc.start + fc.duration;
+                let out_tag = format!("fl_out_{step_idx}");
+                if start <= 0.01 && end >= safe_total_duration - 0.05 {
+                    filter_parts.push(format!(
+                        "[{current_video_out}]format=rgba,{}[{out_tag}]",
+                        chain.join(",")
+                    ));
+                } else {
+                    let base_tag = format!("fl_base_{step_idx}");
+                    let src_tag = format!("fl_src_{step_idx}");
+                    let fx_tag = format!("fl_fx_{step_idx}");
+                    filter_parts.push(format!("[{current_video_out}]split[{base_tag}][{src_tag}]"));
+                    filter_parts.push(format!("[{src_tag}]format=rgba,{}[{fx_tag}]", chain.join(",")));
+                    filter_parts.push(format!(
+                        "[{base_tag}][{fx_tag}]overlay=x=0:y=0:eof_action=pass:enable='between(t,{start:.3},{end:.3})'[{out_tag}]"
+                    ));
+                }
+                current_video_out = out_tag;
             }
-            let start = fc.start;
-            let end = fc.start + fc.duration;
-            let out_tag = format!("fl_out_{fi}");
-            if start <= 0.01 && end >= safe_total_duration - 0.05 {
-                // Ruta rápida en línea para filtros que cubren toda la duración (sin split ni overlay extra)
-                filter_parts.push(format!(
-                    "[{current_video_out}]format=rgba,{}[{out_tag}]",
-                    chain.join(",")
-                ));
-            } else {
-                let base_tag = format!("fl_base_{fi}");
-                let src_tag = format!("fl_src_{fi}");
-                let fx_tag = format!("fl_fx_{fi}");
-                filter_parts.push(format!("[{current_video_out}]split[{base_tag}][{src_tag}]"));
-                filter_parts.push(format!("[{src_tag}]format=rgba,{}[{fx_tag}]", chain.join(",")));
-                filter_parts.push(format!(
-                    "[{base_tag}][{fx_tag}]overlay=x=0:y=0:eof_action=pass:enable='between(t,{start:.3},{end:.3})'[{out_tag}]"
-                ));
-            }
-            current_video_out = out_tag;
         }
     }
 

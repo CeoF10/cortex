@@ -16,12 +16,14 @@ import {
   VolumeX,
   Gauge,
   Move,
-  ArrowDown
+  ArrowDown,
+  Shuffle,
+  Trash2
 } from 'lucide-react';
 import { formatDuration } from '../utils/timeFormat';
 import { ANIMATION_LIST } from '../utils/animations';
 import { VIRAL_FONTS, BACKGROUND_PRESETS } from '../utils/presets';
-import { FILTER_PRESETS } from '../../shared/effects.mjs';
+import { FILTER_PRESETS, TRANSITION_BY_ID } from '../../shared/effects.mjs';
 
 function PropertiesPanel({
   selectedClipId,
@@ -754,6 +756,48 @@ function PropertiesPanel({
               )}
               <span className="truncate">{selectedClip.name}</span>
             </div>
+
+            {(clipType === 'video' || clipType === 'image') && selectedClip.transition && (
+              <div className="space-y-2.5 bg-[#1a2229] p-3 rounded-xl border border-cyan-500/35">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-cyan-300 text-xs flex items-center space-x-1.5 truncate">
+                    <Shuffle className="w-3.5 h-3.5 flex-shrink-0" />
+                    <span className="truncate">
+                      Transición: {TRANSITION_BY_ID.get(selectedClip.transition.type)?.name || selectedClip.transition.type}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => updateSelected({ transition: null })}
+                    className="flex items-center space-x-1 px-2 py-1 rounded bg-red-500/15 hover:bg-red-500/30 border border-red-500/40 text-red-300 hover:text-red-100 text-[11px] font-semibold flex-shrink-0 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Quitar</span>
+                  </button>
+                </div>
+                <div>
+                  <div className="flex justify-between text-[11px] text-gray-400 mb-1">
+                    <span>Duración de transición</span>
+                    <span className="font-mono text-cyan-300 font-bold">
+                      {(selectedClip.transition.duration ?? 0.8).toFixed(1)}s
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.1"
+                    max={Math.max(0.2, Math.min(3, selectedClip.duration || 3))}
+                    step="0.1"
+                    value={selectedClip.transition.duration ?? 0.8}
+                    onChange={(e) =>
+                      updateSelected({
+                        transition: { ...selectedClip.transition, duration: Number(e.target.value) }
+                      })
+                    }
+                    className="w-full h-1.5 bg-[#282835] rounded appearance-none cursor-pointer accent-cyan-400"
+                  />
+                </div>
+              </div>
+            )}
 
             {(clipType === 'video' || clipType === 'image') && (
               <div className="space-y-3 bg-[#1a1a22] p-3 rounded-xl border border-[#292938]">

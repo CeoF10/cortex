@@ -254,16 +254,14 @@ export const TransitionsTab = memo(function TransitionsTab({
               <span className="text-gray-400">
                 Duración: <span className="font-mono text-cyan-300">{duration.toFixed(1)}s</span>
               </span>
-              <span
-                role="button"
-                tabIndex={0}
+              <button
+                type="button"
                 onClick={onRemoveTransition}
-                onKeyDown={(e) => e.key === 'Enter' && onRemoveTransition()}
-                className="flex items-center gap-1 text-red-300 hover:text-red-200 cursor-pointer"
+                className="flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-300 hover:text-red-200 font-semibold transition-colors cursor-pointer"
               >
                 <X className="w-3 h-3" />
-                Quitar
-              </span>
+                <span>Quitar transición</span>
+              </button>
             </div>
             <input
               type="range"
