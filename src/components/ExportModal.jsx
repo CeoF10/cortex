@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Download, X, Check, Loader2, Folder, Film, CheckCircle2, Zap } from 'lucide-react';
+import { Download, X, Loader2, Folder, CheckCircle2, Zap } from 'lucide-react';
 import { formatDuration } from '../utils/timeFormat';
 
 export default function ExportModal({
@@ -7,8 +7,7 @@ export default function ExportModal({
   onClose,
   totalDuration,
   aspectRatio,
-  tracks,
-  canvasRef
+  tracks
 }) {
   const [resolution, setResolution] = useState('1080p');
   const [fps, setFps] = useState(30);
@@ -36,7 +35,7 @@ export default function ExportModal({
     if (isExporting && window.cortexAPI?.cancelExport) {
       try {
         await window.cortexAPI.cancelExport();
-      } catch (e) {}
+      } catch {}
       setIsExporting(false);
       setProgress(0);
       setErrorMsg('Exportación cancelada.');

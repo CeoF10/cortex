@@ -1,8 +1,6 @@
 import React, { memo } from 'react';
 import appIcon from '../../assets/cortex-cyan.png';
 import { 
-  Play, 
-  Pause, 
   Download, 
   Sparkles, 
   Monitor, 
@@ -10,7 +8,6 @@ import {
   Square,
   Undo2,
   Redo2,
-  Layers,
   Home,
   Check,
   Loader2,

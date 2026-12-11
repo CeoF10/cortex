@@ -135,7 +135,7 @@ export default function App() {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) return parsed.map(sanitizeProject);
       }
-    } catch (e) {}
+    } catch {}
     return DEFAULT_PROJECTS;
   });
 
@@ -166,7 +166,7 @@ export default function App() {
           return parsed.map((m) => ({ ...m, url: normalizeMediaUrl(m.url, m.path) }));
         }
       }
-    } catch (e) {}
+    } catch {}
     return [];
   });
 
@@ -272,8 +272,6 @@ export default function App() {
   const [isSubtitleModalOpen, setIsSubtitleModalOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
 
-  const canvasRef = useRef(null);
-
   // Guardar proyectos en localStorage con debounce: serializar todo el proyecto
   // en cada mousemove de un arrastre bloqueaba el hilo principal.
   const projectsRef = useRef(projects);
@@ -318,7 +316,7 @@ export default function App() {
           if (!cancelled && Array.isArray(lib) && lib.length > 0) {
             const normalized = lib.map((m) => ({ ...m, url: normalizeMediaUrl(m.url, m.path) }));
             setKitItems(normalized);
-            try { localStorage.setItem(KIT_STORAGE_KEY, JSON.stringify(normalized)); } catch (e) {}
+            try { localStorage.setItem(KIT_STORAGE_KEY, JSON.stringify(normalized)); } catch {}
           }
         }
         if (api.listDiskProjects) {
@@ -365,7 +363,7 @@ export default function App() {
           if (!cancelled && Array.isArray(lib)) {
             const normalized = lib.map((m) => ({ ...m, url: normalizeMediaUrl(m.url, m.path) }));
             setKitItems(normalized);
-            try { localStorage.setItem(KIT_STORAGE_KEY, JSON.stringify(normalized)); } catch (e) {}
+            try { localStorage.setItem(KIT_STORAGE_KEY, JSON.stringify(normalized)); } catch {}
           }
         }
         if ((kind === 'projects' || kind === 'project' || kind === 'all') && api.listDiskProjects) {
@@ -637,7 +635,7 @@ export default function App() {
       const next = typeof updater === 'function' ? updater(prev) : updater;
       try {
         localStorage.setItem(KIT_STORAGE_KEY, JSON.stringify(next));
-      } catch (e) {}
+      } catch {}
       if (window.cortexAPI?.saveLibrary) {
         window.cortexAPI.saveLibrary(next).catch(() => {});
       }
@@ -1530,7 +1528,6 @@ export default function App() {
           setIsPlaying={setIsPlaying}
           aspectRatio={aspectRatio}
           tracks={tracks}
-          canvasRef={canvasRef}
           onUpdateClipDuration={handleUpdateClipDuration}
         />
 
@@ -1577,7 +1574,6 @@ export default function App() {
         totalDuration={totalDuration}
         aspectRatio={aspectRatio}
         tracks={tracks}
-        canvasRef={canvasRef}
       />
     </div>
   );

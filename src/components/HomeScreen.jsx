@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Plus, FolderOpen, Film, Clock, Trash2, Copy, Smartphone, Monitor, Sparkles, Search, Home, ArrowUpRight, ChevronRight, Play, HardDrive, LayoutGrid, List, Captions } from 'lucide-react';
+import { Plus, FolderOpen, Film, Clock, Trash2, Copy, Smartphone, Monitor, Search, Home, ArrowUpRight, ChevronRight, Play, HardDrive, LayoutGrid, List, Captions } from 'lucide-react';
 import appIcon from '../../assets/cortex-cyan.png';
 import { formatDuration } from '../utils/timeFormat';
 

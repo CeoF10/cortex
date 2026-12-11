@@ -84,19 +84,6 @@ export function getClipFilterParams(clip) {
   return p;
 }
 
-export function isIdentityFilter(p) {
-  return (
-    Math.abs(p.brightness - 1) < 0.001 &&
-    Math.abs(p.contrast - 1) < 0.001 &&
-    Math.abs(p.saturate - 1) < 0.001 &&
-    p.sepia < 0.001 &&
-    p.grayscale < 0.001 &&
-    Math.abs(p.hue % 360) < 0.01 &&
-    !p.invert &&
-    p.blur < 0.01
-  );
-}
-
 /**
  * Cadena CSS para ctx.filter. El orden coincide con la cadena FFmpeg de buildFfmpegFilterChain.
  * `blurScale` permite reducir el desenfoque en miniaturas pequeñas.

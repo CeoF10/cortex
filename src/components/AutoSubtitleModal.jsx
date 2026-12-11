@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Sparkles, X, Check, Loader2, AlertCircle, FileAudio } from 'lucide-react';
+import { Sparkles, X, Loader2, AlertCircle } from 'lucide-react';
 
 export default function AutoSubtitleModal({
   isOpen,

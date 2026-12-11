@@ -4,7 +4,7 @@ import reactHooks from 'eslint-plugin-react-hooks';
 
 export default [
   {
-    ignores: ['dist/**', 'node_modules/**', 'src-tauri/**', 'electron/**']
+    ignores: ['dist/**', 'node_modules/**', 'src-tauri/**']
   },
   js.configs.recommended,
   {

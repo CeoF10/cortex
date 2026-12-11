@@ -2,13 +2,11 @@ import React, { useState, useMemo, memo } from 'react';
 import { 
   FolderPlus, 
   Film, 
-  Image as ImageIcon, 
   Music, 
   Plus, 
   Trash2, 
   Type, 
   Sparkles,
-  Search,
   Clock,
   Check,
   Palette,
@@ -82,20 +80,15 @@ function MediaPanel({
 }) {
   const [mediaFilter, setMediaFilter] = useState('all');
   const [mediaSource, setMediaSource] = useState('project'); // 'project' | 'kit'
-  const [searchQuery, setSearchQuery] = useState('');
 
   const kitPathSet = useMemo(() => new Set(kitItems.map((k) => k.path)), [kitItems]);
 
   const activeMediaList = mediaSource === 'kit' ? kitItems : mediaPool;
 
   const filteredMedia = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
-    return activeMediaList.filter((item) => {
-      if (mediaFilter !== 'all' && item.type !== mediaFilter) return false;
-      if (query && !item.name.toLowerCase().includes(query)) return false;
-      return true;
-    });
-  }, [activeMediaList, mediaFilter, searchQuery]);
+    if (mediaFilter === 'all') return activeMediaList;
+    return activeMediaList.filter((item) => item.type === mediaFilter);
+  }, [activeMediaList, mediaFilter]);
 
   const shortDirName = (dir) => {
     if (!dir) return null;

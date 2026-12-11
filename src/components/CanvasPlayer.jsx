@@ -24,14 +24,12 @@ export default function CanvasPlayer({
   setIsPlaying,
   aspectRatio,
   tracks,
-  canvasRef,
   onUpdateClipDuration
 }) {
   const containerRef = useRef(null);
   const videoLayerRef = useRef(null);
-  const internalCanvasRef = useRef(null);
+  const activeCanvas = useRef(null);
   const overlayCanvasRef = useRef(null);
-  const activeCanvas = canvasRef || internalCanvasRef;
 
   const [isMuted, setIsMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -775,7 +773,7 @@ export default function CanvasPlayer({
             if (Math.abs(el.currentTime - targetTime) > 0.05) {
               el.currentTime = targetTime;
             }
-          } catch (e) {}
+          } catch {}
         }
       });
       renderFrame(currentTime);
@@ -828,7 +826,7 @@ export default function CanvasPlayer({
             if (Math.abs(el.currentTime - targetTime) > 0.1) {
               el.currentTime = targetTime;
             }
-          } catch (e) {}
+          } catch {}
           const vol = computeClipVolume(clip, curTime);
           el.volume = vol;
           el.muted = isMutedRef.current || vol === 0;
@@ -905,7 +903,7 @@ export default function CanvasPlayer({
         if (isInside) {
           // Ajustar velocidad de reproducción si está definida
           if (clip.speed && el.playbackRate !== clip.speed) {
-            try { el.playbackRate = clip.speed; } catch (e) {}
+            try { el.playbackRate = clip.speed; } catch {}
           }
 
           const vol = computeClipVolume(clip, curTime);
@@ -917,12 +915,12 @@ export default function CanvasPlayer({
               if (Math.abs(el.currentTime - targetMediaTime) > 0.1) {
                 el.currentTime = targetMediaTime;
               }
-            } catch (e) {}
+            } catch {}
             el.play().catch(() => {});
           } else {
             // Si el clip ya está reproduciéndose y se desvía más de 0.25s (excepto si es el audio maestro), resincronizar suavemente
             if (el !== activeAudioEl && Math.abs(el.currentTime - targetMediaTime) > 0.25) {
-              try { el.currentTime = targetMediaTime; } catch (e) {}
+              try { el.currentTime = targetMediaTime; } catch {}
             }
           }
         } else {
@@ -932,7 +930,7 @@ export default function CanvasPlayer({
           // Congelar el primer/último frame si el clip participa en una transición
           const held = getHeldMediaTime(clip, curTime);
           if (held !== null && Math.abs(el.currentTime - held) > 0.08) {
-            try { el.currentTime = held; } catch (e) {}
+            try { el.currentTime = held; } catch {}
           }
         }
       });

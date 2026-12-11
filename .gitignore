@@ -10,7 +10,6 @@ lerna-debug.log*
 # Node / Dependencias
 node_modules/
 dist/
-dist-electron/
 release/
 
 # Rust / Tauri
@@ -20,9 +19,6 @@ src-tauri/gen/
 # Archivos temporales de compilación y runtime
 .vite/
 .vite-temp/
-thumbnails/*
-!thumbnails/.gitkeep
-output/
 
 # Python / Entorno virtual
 __pycache__/
