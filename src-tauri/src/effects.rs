@@ -48,6 +48,100 @@ fn preset_params(id: &str) -> FilterParams {
             p.contrast = 1.15;
             p.saturate = 1.45;
         }
+        "hdr" => {
+            p.brightness = 1.04;
+            p.contrast = 1.28;
+            p.saturate = 1.35;
+        }
+        "gaming" => {
+            p.brightness = 1.03;
+            p.contrast = 1.24;
+            p.saturate = 1.65;
+        }
+        "tealorange" => {
+            p.contrast = 1.26;
+            p.saturate = 1.35;
+            p.sepia = 0.25;
+            p.hue = -14.0;
+            p.vignette = 0.35;
+        }
+        "golden" => {
+            p.brightness = 1.08;
+            p.contrast = 1.06;
+            p.saturate = 1.3;
+            p.sepia = 0.4;
+            p.hue = -10.0;
+        }
+        "cyberpunk" => {
+            p.contrast = 1.32;
+            p.saturate = 1.9;
+            p.sepia = 0.2;
+            p.hue = 280.0;
+            p.vignette = 0.4;
+        }
+        "tokyo" => {
+            p.brightness = 0.94;
+            p.contrast = 1.3;
+            p.saturate = 1.45;
+            p.sepia = 0.25;
+            p.hue = 215.0;
+            p.vignette = 0.5;
+        }
+        "anime" => {
+            p.brightness = 1.1;
+            p.contrast = 1.16;
+            p.saturate = 1.55;
+        }
+        "darkmoody" => {
+            p.brightness = 0.86;
+            p.contrast = 1.38;
+            p.saturate = 0.68;
+            p.vignette = 0.62;
+        }
+        "horror" => {
+            p.brightness = 0.84;
+            p.contrast = 1.5;
+            p.saturate = 0.5;
+            p.sepia = 0.25;
+            p.hue = 75.0;
+            p.vignette = 0.7;
+        }
+        "polaroid" => {
+            p.brightness = 1.08;
+            p.contrast = 0.94;
+            p.saturate = 0.92;
+            p.sepia = 0.32;
+            p.vignette = 0.28;
+        }
+        "vhs" => {
+            p.brightness = 1.06;
+            p.contrast = 0.88;
+            p.saturate = 1.2;
+            p.sepia = 0.35;
+            p.hue = -18.0;
+            p.blur = 0.8;
+            p.vignette = 0.45;
+        }
+        "matte" => {
+            p.brightness = 1.08;
+            p.contrast = 0.84;
+            p.saturate = 0.82;
+        }
+        "emerald" => {
+            p.contrast = 1.15;
+            p.saturate = 1.35;
+            p.sepia = 0.22;
+            p.hue = 95.0;
+            p.vignette = 0.25;
+        }
+        "crimson" => {
+            p.brightness = 0.96;
+            p.contrast = 1.3;
+            p.saturate = 1.55;
+            p.sepia = 0.3;
+            p.hue = -35.0;
+            p.vignette = 0.42;
+        }
         "warm" => {
             p.brightness = 1.05;
             p.saturate = 1.25;
@@ -164,6 +258,11 @@ pub fn transition_xfade_name(id: &str) -> Option<&'static str> {
         "fadeblack" => Some("fadeblack"),
         "fadewhite" => Some("fadewhite"),
         "dissolve" => Some("dissolve"),
+        "hblur" => Some("hblur"),
+        "smoothleft" => Some("smoothleft"),
+        "smoothright" => Some("smoothright"),
+        "smoothup" => Some("smoothup"),
+        "smoothdown" => Some("smoothdown"),
         "wipeleft" => Some("wipeleft"),
         "wiperight" => Some("wiperight"),
         "wipeup" => Some("wipeup"),
@@ -172,14 +271,21 @@ pub fn transition_xfade_name(id: &str) -> Option<&'static str> {
         "slideright" => Some("slideright"),
         "slideup" => Some("slideup"),
         "slidedown" => Some("slidedown"),
+        "diagtl" => Some("diagtl"),
+        "diagtr" => Some("diagtr"),
+        "diagbl" => Some("diagbl"),
+        "diagbr" => Some("diagbr"),
         "circleopen" => Some("circleopen"),
         "circleclose" => Some("circleclose"),
         "horzopen" => Some("horzopen"),
+        "horzclose" => Some("horzclose"),
         "vertopen" => Some("vertopen"),
+        "vertclose" => Some("vertclose"),
         "radial" => Some("radial"),
         "zoomin" => Some("zoomin"),
         "pixelize" => Some("pixelize"),
         "squeeze" => Some("squeezeh"),
+        "squeezev" => Some("squeezev"),
         _ => None,
     }
 }
@@ -348,11 +454,15 @@ mod tests {
     }
 
     #[test]
-    fn all_20_transitions_resolve() {
+    fn all_32_transitions_resolve() {
         for id in [
-            "fade", "fadeblack", "fadewhite", "dissolve", "wipeleft", "wiperight", "wipeup",
-            "wipedown", "slideleft", "slideright", "slideup", "slidedown", "circleopen",
-            "circleclose", "horzopen", "vertopen", "radial", "zoomin", "pixelize", "squeeze",
+            "fade", "fadeblack", "fadewhite", "dissolve", "hblur",
+            "smoothleft", "smoothright", "smoothup", "smoothdown",
+            "wipeleft", "wiperight", "wipeup", "wipedown",
+            "slideleft", "slideright", "slideup", "slidedown",
+            "diagtl", "diagtr", "diagbl", "diagbr",
+            "circleopen", "circleclose", "horzopen", "horzclose", "vertopen", "vertclose",
+            "radial", "zoomin", "pixelize", "squeeze", "squeezev",
         ] {
             assert!(transition_xfade_name(id).is_some(), "missing transition {id}");
         }

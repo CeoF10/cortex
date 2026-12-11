@@ -80,6 +80,7 @@ pub struct ExportClip {
     pub fade_out: Option<f64>,
     pub anim_in: Option<String>,
     pub anim_out: Option<String>,
+    pub anim_loop: Option<String>,
     pub anim_in_duration: Option<f64>,
     pub anim_out_duration: Option<f64>,
     pub position_y: Option<f64>,
@@ -296,8 +297,18 @@ fn finite(v: Option<f64>) -> Option<f64> {
 
 fn safe_anim(s: Option<&str>) -> String {
     match s.unwrap_or("none") {
-        "fade" | "zoom_in" | "zoom_out" | "bounce" | "slide_right" | "slide_left" | "slide_up"
-        | "slide_down" | "spin" | "shake" | "flash" => s.unwrap().to_string(),
+        "fade" | "rise_fade" | "zoom_in" | "zoom_out" | "zoom_blur" | "bounce" | "elastic_pop"
+        | "drop_bounce" | "slide_right" | "slide_left" | "slide_up" | "slide_down"
+        | "whip_right" | "whip_left" | "diagonal_tl" | "diagonal_br" | "spin" | "flip_in"
+        | "swing_in" | "shake" | "flash" => s.unwrap().to_string(),
+        _ => "none".to_string(),
+    }
+}
+
+fn safe_anim_loop(s: Option<&str>) -> String {
+    match s.unwrap_or("none") {
+        "ken_burns_in" | "ken_burns_out" | "pan_left" | "pan_right" | "float_gentle"
+        | "pulse_beat" | "rock_swing" | "handheld" => s.unwrap().to_string(),
         _ => "none".to_string(),
     }
 }
@@ -338,6 +349,7 @@ struct CleanClip {
     fade_out: f64,
     anim_in: String,
     anim_out: String,
+    anim_loop: String,
     anim_in_duration: f64,
     anim_out_duration: f64,
     position_y: f64,
@@ -386,6 +398,7 @@ fn sanitize_clip(c: ExportClip, track_index: usize) -> CleanClip {
         fade_out: finite(c.fade_out).unwrap_or(0.0).max(0.0),
         anim_in: safe_anim(c.anim_in.as_deref()),
         anim_out: safe_anim(c.anim_out.as_deref()),
+        anim_loop: safe_anim_loop(c.anim_loop.as_deref()),
         anim_in_duration: finite(c.anim_in_duration).unwrap_or(0.6).max(0.05),
         anim_out_duration: finite(c.anim_out_duration).unwrap_or(0.6).max(0.05),
         position_y: finite(c.position_y).unwrap_or(87.0),
@@ -430,11 +443,13 @@ fn build_visual_overlay_config(clip: &CleanClip, width: u32, height: u32, relati
 
     let in_alpha = matches!(
         clip.anim_in.as_str(),
-        "fade" | "zoom_in" | "zoom_out" | "bounce" | "flash"
+        "fade" | "rise_fade" | "zoom_in" | "zoom_out" | "zoom_blur" | "bounce" | "elastic_pop"
+            | "drop_bounce" | "spin" | "flip_in" | "swing_in" | "flash"
     );
     let out_alpha = matches!(
         clip.anim_out.as_str(),
-        "fade" | "zoom_in" | "zoom_out" | "bounce"
+        "fade" | "rise_fade" | "zoom_in" | "zoom_out" | "zoom_blur" | "bounce" | "elastic_pop"
+            | "drop_bounce" | "spin" | "flip_in" | "swing_in" | "flash"
     );
 
     let mut filters = Vec::new();
@@ -465,16 +480,59 @@ fn build_visual_overlay_config(clip: &CleanClip, width: u32, height: u32, relati
 
     match clip.anim_in.as_str() {
         "slide_up" => y_expr.push_str(&format!("+({in_factor}*H)")),
-        "slide_down" => y_expr.push_str(&format!("-({in_factor}*H)")),
-        "slide_left" => x_expr.push_str(&format!("+({in_factor}*W)")),
-        "slide_right" => x_expr.push_str(&format!("-({in_factor}*W)")),
+        "rise_fade" => y_expr.push_str(&format!("+({in_factor}*H*0.12)")),
+        "slide_down" | "drop_bounce" => y_expr.push_str(&format!("-({in_factor}*H*0.9)")),
+        "slide_left" | "whip_left" => x_expr.push_str(&format!("+({in_factor}*W)")),
+        "slide_right" | "whip_right" => x_expr.push_str(&format!("-({in_factor}*W)")),
+        "diagonal_tl" => {
+            x_expr.push_str(&format!("-({in_factor}*W*0.65)"));
+            y_expr.push_str(&format!("-({in_factor}*H*0.65)"));
+        }
+        "diagonal_br" => {
+            x_expr.push_str(&format!("+({in_factor}*W*0.65)"));
+            y_expr.push_str(&format!("+({in_factor}*H*0.65)"));
+        }
+        "shake" => {
+            x_expr.push_str(&format!("+sin({in_prog}*44)*(1-{in_prog})*28"));
+            y_expr.push_str(&format!("+cos({in_prog}*57)*(1-{in_prog})*15"));
+        }
         _ => {}
     }
     match clip.anim_out.as_str() {
         "slide_up" => y_expr.push_str(&format!("-({out_factor}*H)")),
-        "slide_down" => y_expr.push_str(&format!("+({out_factor}*H)")),
-        "slide_left" => x_expr.push_str(&format!("-({out_factor}*W)")),
-        "slide_right" => x_expr.push_str(&format!("+({out_factor}*W)")),
+        "rise_fade" => y_expr.push_str(&format!("-({out_factor}*H*0.12)")),
+        "slide_down" | "drop_bounce" => y_expr.push_str(&format!("+({out_factor}*H*0.9)")),
+        "slide_left" | "whip_left" => x_expr.push_str(&format!("-({out_factor}*W)")),
+        "slide_right" | "whip_right" => x_expr.push_str(&format!("+({out_factor}*W)")),
+        "diagonal_tl" => {
+            x_expr.push_str(&format!("-({out_factor}*W*0.65)"));
+            y_expr.push_str(&format!("-({out_factor}*H*0.65)"));
+        }
+        "diagonal_br" => {
+            x_expr.push_str(&format!("+({out_factor}*W*0.65)"));
+            y_expr.push_str(&format!("+({out_factor}*H*0.65)"));
+        }
+        "shake" => {
+            x_expr.push_str(&format!("+sin({out_prog}*44)*(1-{out_prog})*28"));
+            y_expr.push_str(&format!("+cos({out_prog}*57)*(1-{out_prog})*15"));
+        }
+        _ => {}
+    }
+
+    // Movimiento continuo (paneo, flotación, cámara en mano)
+    let rel_t = format!("max(0,t-{start:.3})");
+    let loop_prog = format!("min(1,max(0,{rel_t}/{dur:.3}))");
+    match clip.anim_loop.as_str() {
+        "pan_left" => x_expr.push_str(&format!("+W*(0.06-0.12*{loop_prog})")),
+        "pan_right" => x_expr.push_str(&format!("+W*(-0.06+0.12*{loop_prog})")),
+        "float_gentle" => {
+            x_expr.push_str(&format!("+cos({rel_t}*1.4)*W*0.008"));
+            y_expr.push_str(&format!("+sin({rel_t}*2.4)*H*0.018"));
+        }
+        "handheld" => {
+            x_expr.push_str(&format!("+(sin({rel_t}*1.9)*0.6+sin({rel_t}*4.3)*0.4)*W*0.012"));
+            y_expr.push_str(&format!("+(cos({rel_t}*1.5)*0.6+sin({rel_t}*3.7)*0.4)*H*0.012"));
+        }
         _ => {}
     }
 
@@ -581,29 +639,39 @@ fn build_ass_content(text_clips: &[CleanClip], width: u32, height: u32) -> Strin
                     let half_ms = ((in_ms as f64) * 0.6).round() as i64;
                     pos_tag = match t.anim_in.as_str() {
                         "fade" => format!("{{\\an5\\pos({pos_x},{pos_y})\\fad({in_ms},0)}}"),
-                        "bounce" | "zoom_in" => format!(
+                        "bounce" | "elastic_pop" | "zoom_in" => format!(
                             "{{\\an5\\pos({pos_x},{pos_y})\\t(0,{in_ms},\\fscx100\\fscy100)\\fscx35\\fscy35\\fad({half_ms},0)}}"
                         ),
-                        "zoom_out" => format!(
-                            "{{\\an5\\pos({pos_x},{pos_y})\\t(0,{in_ms},\\fscx100\\fscy100)\\fscx170\\fscy170\\fad({half_ms},0)}}"
+                        "zoom_out" | "zoom_blur" => format!(
+                            "{{\\an5\\pos({pos_x},{pos_y})\\t(0,{in_ms},\\fscx100\\fscy100)\\fscx175\\fscy175\\fad({half_ms},0)}}"
                         ),
-                        "slide_up" => format!(
+                        "slide_up" | "rise_fade" => format!(
                             "{{\\an5\\move({pos_x},{},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
                             pos_y + 100
                         ),
-                        "slide_down" => format!(
+                        "slide_down" | "drop_bounce" => format!(
                             "{{\\an5\\move({pos_x},{},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                            pos_y - 110
+                        ),
+                        "slide_left" | "whip_left" => format!(
+                            "{{\\an5\\move({},{pos_y},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                            pos_x + 160
+                        ),
+                        "slide_right" | "whip_right" => format!(
+                            "{{\\an5\\move({},{pos_y},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                            pos_x - 160
+                        ),
+                        "diagonal_tl" => format!(
+                            "{{\\an5\\move({},{},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                            pos_x - 140,
                             pos_y - 100
                         ),
-                        "slide_left" => format!(
-                            "{{\\an5\\move({},{pos_y},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
-                            pos_x + 150
+                        "diagonal_br" => format!(
+                            "{{\\an5\\move({},{},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                            pos_x + 140,
+                            pos_y + 100
                         ),
-                        "slide_right" => format!(
-                            "{{\\an5\\move({},{pos_y},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
-                            pos_x - 150
-                        ),
-                        "spin" => format!(
+                        "spin" | "flip_in" | "swing_in" => format!(
                             "{{\\an5\\pos({pos_x},{pos_y})\\t(0,{in_ms},\\frz0\\fscx100\\fscy100)\\frz-180\\fscx35\\fscy35\\fad({in_ms},0)}}"
                         ),
                         "flash" => format!(
@@ -617,28 +685,28 @@ fn build_ass_content(text_clips: &[CleanClip], width: u32, height: u32) -> Strin
                     let end_ms = (word_dur * 1000.0).round() as i64;
                     let start_out_ms = ((word_dur - word_dur.min(out_dur)).max(0.0) * 1000.0).round() as i64;
                     pos_tag = match t.anim_out.as_str() {
-                        "fade" => format!("{{\\an5\\pos({pos_x},{pos_y})\\fad(0,{out_ms})}}"),
-                        "zoom_in" => format!(
+                        "fade" | "flash" => format!("{{\\an5\\pos({pos_x},{pos_y})\\fad(0,{out_ms})}}"),
+                        "zoom_in" | "zoom_blur" => format!(
                             "{{\\an5\\pos({pos_x},{pos_y})\\t({start_out_ms},{end_ms},\\fscx160\\fscy160)\\fad(0,{out_ms})}}"
                         ),
-                        "zoom_out" => format!(
+                        "zoom_out" | "bounce" | "elastic_pop" => format!(
                             "{{\\an5\\pos({pos_x},{pos_y})\\t({start_out_ms},{end_ms},\\fscx30\\fscy30)\\fad(0,{out_ms})}}"
                         ),
-                        "slide_up" => format!(
+                        "slide_up" | "rise_fade" => format!(
                             "{{\\an5\\move({pos_x},{pos_y},{pos_x},{},{start_out_ms},{end_ms})\\fad(0,{out_ms})}}",
                             pos_y - 100
                         ),
-                        "slide_down" => format!(
+                        "slide_down" | "drop_bounce" => format!(
                             "{{\\an5\\move({pos_x},{pos_y},{pos_x},{},{start_out_ms},{end_ms})\\fad(0,{out_ms})}}",
                             pos_y + 100
                         ),
-                        "slide_left" => format!(
+                        "slide_left" | "whip_left" => format!(
                             "{{\\an5\\move({pos_x},{pos_y},{},{pos_y},{start_out_ms},{end_ms})\\fad(0,{out_ms})}}",
-                            pos_x - 150
+                            pos_x - 160
                         ),
-                        "slide_right" => format!(
+                        "slide_right" | "whip_right" => format!(
                             "{{\\an5\\move({pos_x},{pos_y},{},{pos_y},{start_out_ms},{end_ms})\\fad(0,{out_ms})}}",
-                            pos_x + 150
+                            pos_x + 160
                         ),
                         _ => pos_tag,
                     };
@@ -670,31 +738,41 @@ fn build_ass_content(text_clips: &[CleanClip], width: u32, height: u32) -> Strin
             let half_ms = ((in_ms as f64) * 0.6).round() as i64;
             let tag = match (t.anim_in.as_str(), t.anim_out.as_str()) {
                 ("fade", "fade") => format!("{{\\an5\\pos({pos_x},{pos_y})\\fad({in_ms},{out_ms})}}"),
-                ("fade", _) => format!("{{\\an5\\pos({pos_x},{pos_y})\\fad({in_ms},0)}}"),
-                (_, "fade") => format!("{{\\an5\\pos({pos_x},{pos_y})\\fad(0,{out_ms})}}"),
-                ("slide_up", _) => format!(
+                ("fade" | "flash", _) => format!("{{\\an5\\pos({pos_x},{pos_y})\\fad({in_ms},0)}}"),
+                (_, "fade" | "flash") => format!("{{\\an5\\pos({pos_x},{pos_y})\\fad(0,{out_ms})}}"),
+                ("slide_up" | "rise_fade", _) => format!(
                     "{{\\an5\\move({pos_x},{},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
                     pos_y + 100
                 ),
-                ("slide_down", _) => format!(
+                ("slide_down" | "drop_bounce", _) => format!(
                     "{{\\an5\\move({pos_x},{},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                    pos_y - 110
+                ),
+                ("slide_left" | "whip_left", _) => format!(
+                    "{{\\an5\\move({},{pos_y},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                    pos_x + 160
+                ),
+                ("slide_right" | "whip_right", _) => format!(
+                    "{{\\an5\\move({},{pos_y},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                    pos_x - 160
+                ),
+                ("diagonal_tl", _) => format!(
+                    "{{\\an5\\move({},{},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                    pos_x - 140,
                     pos_y - 100
                 ),
-                ("slide_left", _) => format!(
-                    "{{\\an5\\move({},{pos_y},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
-                    pos_x + 150
+                ("diagonal_br", _) => format!(
+                    "{{\\an5\\move({},{},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                    pos_x + 140,
+                    pos_y + 100
                 ),
-                ("slide_right", _) => format!(
-                    "{{\\an5\\move({},{pos_y},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
-                    pos_x - 150
-                ),
-                ("bounce" | "zoom_in", _) => format!(
+                ("bounce" | "elastic_pop" | "zoom_in", _) => format!(
                     "{{\\an5\\pos({pos_x},{pos_y})\\t(0,{in_ms},\\fscx100\\fscy100)\\fscx35\\fscy35\\fad({half_ms},0)}}"
                 ),
-                ("zoom_out", _) => format!(
-                    "{{\\an5\\pos({pos_x},{pos_y})\\t(0,{in_ms},\\fscx100\\fscy100)\\fscx170\\fscy170\\fad({half_ms},0)}}"
+                ("zoom_out" | "zoom_blur", _) => format!(
+                    "{{\\an5\\pos({pos_x},{pos_y})\\t(0,{in_ms},\\fscx100\\fscy100)\\fscx175\\fscy175\\fad({half_ms},0)}}"
                 ),
-                ("spin", _) => format!(
+                ("spin" | "flip_in" | "swing_in", _) => format!(
                     "{{\\an5\\pos({pos_x},{pos_y})\\t(0,{in_ms},\\frz0\\fscx100\\fscy100)\\frz-180\\fscx35\\fscy35\\fad({in_ms},0)}}"
                 ),
                 _ => format!("{{\\an5\\pos({pos_x},{pos_y})}}"),
@@ -997,6 +1075,7 @@ where
                 && c.opacity >= 0.999
                 && c.anim_in == "none"
                 && c.anim_out == "none"
+                && c.anim_loop == "none"
         }
     );
 
@@ -1088,10 +1167,27 @@ where
         f.push("setpts=PTS-STARTPTS".to_string());
         f.push(format!("fps={fps}"));
 
-        if clip.clip_type == "video" && (clip.scale - 1.0).abs() < 0.0001 {
+        let loop_scale_mult = match clip.anim_loop.as_str() {
+            "pan_left" | "pan_right" => 1.14,
+            "handheld" | "rock_swing" => 1.06,
+            _ => 1.0,
+        };
+        let eff_scale = clip.scale * loop_scale_mult;
+        if clip.clip_type == "video" && (eff_scale - 1.0).abs() < 0.0001 {
             f.push(format!("scale={width}:{height}:force_original_aspect_ratio=decrease"));
         } else {
-            f.push(format!("scale='min({width},iw)*{}':-1", clip.scale));
+            f.push(format!("scale='min({width},iw)*{eff_scale:.4}':-1"));
+        }
+        if matches!(clip.anim_loop.as_str(), "ken_burns_in" | "ken_burns_out") {
+            let total_frames = (clip.duration * fps as f64).round().max(1.0) as u32;
+            let z_expr = if clip.anim_loop == "ken_burns_in" {
+                format!("1+0.18*on/{total_frames}")
+            } else {
+                format!("1.18-0.18*on/{total_frames}")
+            };
+            f.push(format!(
+                "zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={width}x{height}:fps={fps}"
+            ));
         }
 
         let fp = compute_filter_params(

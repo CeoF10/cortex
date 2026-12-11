@@ -593,6 +593,7 @@ export default function CanvasPlayer({
       const relTime = time - t.start;
       const hasInAnim = t.animIn && t.animIn !== 'none' && relTime < (t.animInDuration || 0.6);
       const hasOutAnim = t.animOut && t.animOut !== 'none' && (t.duration - relTime) < (t.animOutDuration || 0.6);
+      const hasLoopAnim = Boolean(t.animLoop && t.animLoop !== 'none');
       const useKaraoke = t.karaoke !== undefined ? t.karaoke : !!t.isSubtitle;
       let activeWordIndex = -1;
       let words = null;
@@ -625,7 +626,7 @@ export default function CanvasPlayer({
         }
       }
 
-      const animKey = (hasInAnim || hasOutAnim) ? Math.round(relTime * 60) : 's';
+      const animKey = (hasInAnim || hasOutAnim || hasLoopAnim) ? Math.round(relTime * 60) : 's';
       const sig = `${t.id}|${activeWordIndex}|${animKey}|${t.text || ''}|${t.fontSize || 42}|${t.fontFamily || ''}|${t.color || ''}|${t.highlightColor || ''}|${t.bgColor || ''}|${t.strokeColor || ''}|${t.strokeWidth || 0}|${t.positionY ?? 87}|${t.uppercase ? 1 : 0}|${useKaraoke ? 1 : 0}`;
       return { t, relTime, useKaraoke, words, activeWordIndex, sig };
     });

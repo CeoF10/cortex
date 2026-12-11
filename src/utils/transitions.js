@@ -237,6 +237,117 @@ const RENDERERS = {
     ctx.drawImage(b, 0, 0);
     const sh = h * (1 - p);
     if (sh > 0.5) ctx.drawImage(a, 0, (h - sh) / 2, w, sh);
+  },
+
+  // A se comprime horizontalmente hacia el centro dejando ver B
+  squeezev: (ctx, a, b, p, w, h) => {
+    ctx.drawImage(b, 0, 0);
+    const sw = w * (1 - p);
+    if (sw > 0.5) ctx.drawImage(a, (w - sw) / 2, 0, sw, h);
+  },
+
+  // Barridos suaves con borde difuminado
+  smoothleft: (ctx, a, b, p, w, h) => {
+    const k = smooth(p);
+    const x = w * (1 - k);
+    drawClipped(ctx, a, (c) => c.rect(0, 0, x, h));
+    drawClipped(ctx, b, (c) => c.rect(x, 0, w - x, h));
+  },
+  smoothright: (ctx, a, b, p, w, h) => {
+    const k = smooth(p);
+    const x = w * k;
+    drawClipped(ctx, b, (c) => c.rect(0, 0, x, h));
+    drawClipped(ctx, a, (c) => c.rect(x, 0, w - x, h));
+  },
+  smoothup: (ctx, a, b, p, w, h) => {
+    const k = smooth(p);
+    const y = h * (1 - k);
+    drawClipped(ctx, a, (c) => c.rect(0, 0, w, y));
+    drawClipped(ctx, b, (c) => c.rect(0, y, w, h - y));
+  },
+  smoothdown: (ctx, a, b, p, w, h) => {
+    const k = smooth(p);
+    const y = h * k;
+    drawClipped(ctx, b, (c) => c.rect(0, 0, w, y));
+    drawClipped(ctx, a, (c) => c.rect(0, y, w, h - y));
+  },
+
+  // Diagonales desde las 4 esquinas
+  diagtl: (ctx, a, b, p, w, h) => {
+    const k = p * 2;
+    ctx.drawImage(a, 0, 0);
+    drawClipped(ctx, b, (c) => {
+      c.moveTo(0, 0);
+      c.lineTo(w * k, 0);
+      c.lineTo(0, h * k);
+      c.closePath();
+    });
+  },
+  diagtr: (ctx, a, b, p, w, h) => {
+    const k = p * 2;
+    ctx.drawImage(a, 0, 0);
+    drawClipped(ctx, b, (c) => {
+      c.moveTo(w, 0);
+      c.lineTo(w - w * k, 0);
+      c.lineTo(w, h * k);
+      c.closePath();
+    });
+  },
+  diagbl: (ctx, a, b, p, w, h) => {
+    const k = p * 2;
+    ctx.drawImage(a, 0, 0);
+    drawClipped(ctx, b, (c) => {
+      c.moveTo(0, h);
+      c.lineTo(w * k, h);
+      c.lineTo(0, h - h * k);
+      c.closePath();
+    });
+  },
+  diagbr: (ctx, a, b, p, w, h) => {
+    const k = p * 2;
+    ctx.drawImage(a, 0, 0);
+    drawClipped(ctx, b, (c) => {
+      c.moveTo(w, h);
+      c.lineTo(w - w * k, h);
+      c.lineTo(w, h - h * k);
+      c.closePath();
+    });
+  },
+
+  // Cierres horizontal y vertical
+  horzclose: (ctx, a, b, p, w, h) => {
+    const half = (h / 2) * (1 - p);
+    ctx.drawImage(b, 0, 0);
+    drawClipped(ctx, a, (c) => c.rect(0, h / 2 - half, w, half * 2));
+  },
+  vertclose: (ctx, a, b, p, w, h) => {
+    const half = (w / 2) * (1 - p);
+    ctx.drawImage(b, 0, 0);
+    drawClipped(ctx, a, (c) => c.rect(w / 2 - half, 0, half * 2, h));
+  },
+
+  // Desenfoque rápido (imita hblur de FFmpeg usando downscale suave en el punto medio)
+  hblur: (ctx, a, b, p, w, h) => {
+    const strength = 1 - Math.abs(p * 2 - 1);
+    const factor = 1 + strength * 14;
+    if (factor > 1.2) {
+      const sw = Math.max(2, Math.round(w / factor));
+      const sh = Math.max(2, Math.round(h / (1 + strength * 4)));
+      const blurImg = (src, key) => {
+        const s = getScratch(key + '_hb_s', sw, sh);
+        const sctx = s.getContext('2d');
+        sctx.clearRect(0, 0, sw, sh);
+        sctx.drawImage(src, 0, 0, sw, sh);
+        const big = getScratch(key + '_hb_b', w, h);
+        const bctx = big.getContext('2d');
+        bctx.clearRect(0, 0, w, h);
+        bctx.drawImage(s, 0, 0, w, h);
+        return big;
+      };
+      crossfade(ctx, blurImg(a, 'a'), blurImg(b, 'b'), smooth(p), w, h);
+    } else {
+      crossfade(ctx, a, b, smooth(p), w, h);
+    }
   }
 };
 

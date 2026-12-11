@@ -21,7 +21,7 @@ import {
   Trash2
 } from 'lucide-react';
 import { formatDuration } from '../utils/timeFormat';
-import { ANIMATION_LIST } from '../utils/animations';
+import { ANIMATION_LIST, CONTINUOUS_ANIMATION_LIST } from '../utils/animations';
 import { VIRAL_FONTS, BACKGROUND_PRESETS } from '../utils/presets';
 import { FILTER_PRESETS, TRANSITION_BY_ID } from '../../shared/effects.mjs';
 
@@ -142,37 +142,45 @@ function PropertiesPanel({
           </div>
         ) : activeTab === 'animation' && isVisual ? (
           /* ============================================================ */
-          /* PESTAÑA DE ANIMACIONES (ENTRADA Y SALIDA)        */
+          /* PESTAÑA DE ANIMACIONES PRO (ENTRADA, CONTINUA Y SALIDA)      */
           /* ============================================================ */
-          <div className="space-y-5">
+          <div className="space-y-4">
             {/* 1. ANIMACIÓN DE ENTRADA (IN) */}
-            <div className="bg-[#1a1a22] p-3.5 rounded-xl border border-[#292938] space-y-3">
+            <div className="bg-[#1a1a22] p-3 rounded-xl border border-[#292938] space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="font-bold text-cyan-400 text-xs flex items-center space-x-1.5">
                   <Zap className="w-3.5 h-3.5" />
-                  <span>Animación de Entrada (In)</span>
+                  <span>Entrada (In)</span>
                 </span>
-                <span className="text-[10px] uppercase font-mono text-gray-400">
-                  {selectedClip.animIn || 'none'}
+                <span className="text-[10px] font-mono text-cyan-300/80">
+                  {ANIMATION_LIST.find((a) => a.id === (selectedClip.animIn || 'none'))?.name || 'Ninguna'}
                 </span>
               </div>
 
-              {/* Selector de Animaciones */}
-              <select
-                value={selectedClip.animIn || 'none'}
-                onChange={(e) => updateSelected({ animIn: e.target.value })}
-                className="w-full bg-[#22222d] border border-[#323244] focus:border-cyan-400 rounded-lg p-2 text-white font-medium outline-none text-xs"
-              >
-                {ANIMATION_LIST.map((anim) => (
-                  <option key={anim.id} value={anim.id}>
-                    {anim.name}
-                  </option>
-                ))}
-              </select>
+              <div className="grid grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
+                {ANIMATION_LIST.map((anim) => {
+                  const active = (selectedClip.animIn || 'none') === anim.id;
+                  return (
+                    <button
+                      key={anim.id}
+                      type="button"
+                      onClick={() => updateSelected({ animIn: anim.id })}
+                      title={anim.description}
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-medium text-left truncate border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200 font-semibold'
+                          : 'bg-[#22222d] hover:bg-[#2a2a38] border-[#2e2e3d] text-gray-300'
+                      }`}
+                    >
+                      {anim.name}
+                    </button>
+                  );
+                })}
+              </div>
 
               {/* Duración de Entrada */}
               {selectedClip.animIn && selectedClip.animIn !== 'none' && (
-                <div>
+                <div className="pt-1">
                   <div className="flex justify-between text-[11px] text-gray-400 mb-1">
                     <span>Duración de Entrada</span>
                     <span className="font-mono text-cyan-400 font-bold">
@@ -181,8 +189,8 @@ function PropertiesPanel({
                   </div>
                   <input
                     type="range"
-                    min="0.2"
-                    max={Math.min(2.0, (selectedClip.duration / 2) || 1.0)}
+                    min="0.1"
+                    max={Math.max(0.2, Math.min(2.5, (selectedClip.duration / 2) || 1.0))}
                     step="0.1"
                     value={selectedClip.animInDuration ?? 0.6}
                     onChange={(e) => updateSelected({ animInDuration: Number(e.target.value) })}
@@ -192,33 +200,76 @@ function PropertiesPanel({
               )}
             </div>
 
-            {/* 2. ANIMACIÓN DE SALIDA (OUT) */}
-            <div className="bg-[#1a1a22] p-3.5 rounded-xl border border-[#292938] space-y-3">
+            {/* 2. MOVIMIENTO CONTINUO (COMBO / KEN BURNS / FOTOS Y VIDEOS) */}
+            <div className="bg-[#1a1a22] p-3 rounded-xl border border-amber-500/25 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-pink-400 text-xs flex items-center space-x-1.5">
-                  <RotateCw className="w-3.5 h-3.5" />
-                  <span>Animación de Salida (Out)</span>
+                <span className="font-bold text-amber-300 text-xs flex items-center space-x-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Movimiento Continuo</span>
                 </span>
-                <span className="text-[10px] uppercase font-mono text-gray-400">
-                  {selectedClip.animOut || 'none'}
+                <span className="text-[10px] font-mono text-amber-300/80">
+                  {CONTINUOUS_ANIMATION_LIST.find((a) => a.id === (selectedClip.animLoop || 'none'))?.name || 'Ninguna'}
                 </span>
               </div>
 
-              <select
-                value={selectedClip.animOut || 'none'}
-                onChange={(e) => updateSelected({ animOut: e.target.value })}
-                className="w-full bg-[#22222d] border border-[#323244] focus:border-pink-400 rounded-lg p-2 text-white font-medium outline-none text-xs"
-              >
-                {ANIMATION_LIST.map((anim) => (
-                  <option key={anim.id} value={anim.id}>
-                    {anim.name}
-                  </option>
-                ))}
-              </select>
+              <div className="grid grid-cols-2 gap-1.5">
+                {CONTINUOUS_ANIMATION_LIST.map((anim) => {
+                  const active = (selectedClip.animLoop || 'none') === anim.id;
+                  return (
+                    <button
+                      key={anim.id}
+                      type="button"
+                      onClick={() => updateSelected({ animLoop: anim.id })}
+                      title={anim.description}
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-medium text-left truncate border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-200 font-semibold'
+                          : 'bg-[#22222d] hover:bg-[#2a2a38] border-[#2e2e3d] text-gray-300'
+                      }`}
+                    >
+                      {anim.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 3. ANIMACIÓN DE SALIDA (OUT) */}
+            <div className="bg-[#1a1a22] p-3 rounded-xl border border-[#292938] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-pink-400 text-xs flex items-center space-x-1.5">
+                  <RotateCw className="w-3.5 h-3.5" />
+                  <span>Salida (Out)</span>
+                </span>
+                <span className="text-[10px] font-mono text-pink-300/80">
+                  {ANIMATION_LIST.find((a) => a.id === (selectedClip.animOut || 'none'))?.name || 'Ninguna'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
+                {ANIMATION_LIST.map((anim) => {
+                  const active = (selectedClip.animOut || 'none') === anim.id;
+                  return (
+                    <button
+                      key={anim.id}
+                      type="button"
+                      onClick={() => updateSelected({ animOut: anim.id })}
+                      title={anim.description}
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-medium text-left truncate border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-pink-500/20 border-pink-400 text-pink-200 font-semibold'
+                          : 'bg-[#22222d] hover:bg-[#2a2a38] border-[#2e2e3d] text-gray-300'
+                      }`}
+                    >
+                      {anim.name}
+                    </button>
+                  );
+                })}
+              </div>
 
               {/* Duración de Salida */}
               {selectedClip.animOut && selectedClip.animOut !== 'none' && (
-                <div>
+                <div className="pt-1">
                   <div className="flex justify-between text-[11px] text-gray-400 mb-1">
                     <span>Duración de Salida</span>
                     <span className="font-mono text-pink-400 font-bold">
@@ -227,8 +278,8 @@ function PropertiesPanel({
                   </div>
                   <input
                     type="range"
-                    min="0.2"
-                    max={Math.min(2.0, (selectedClip.duration / 2) || 1.0)}
+                    min="0.1"
+                    max={Math.max(0.2, Math.min(2.5, (selectedClip.duration / 2) || 1.0))}
                     step="0.1"
                     value={selectedClip.animOutDuration ?? 0.6}
                     onChange={(e) => updateSelected({ animOutDuration: Number(e.target.value) })}
