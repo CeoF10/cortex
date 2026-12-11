@@ -236,30 +236,77 @@ function PropertiesPanel({
               )}
             </div>
           </div>
-        ) : activeTab === 'filter' && (clipType === 'video' || clipType === 'image') ? (
+        ) : (clipType === 'filter') || (activeTab === 'filter' && (clipType === 'video' || clipType === 'image')) ? (
           /* ============================================================ */
-          /* PESTAÑA DE FILTROS & COLOR                                   */
+          /* PESTAÑA DE FILTROS & COLOR (CAPA DE FILTRO O CLIP VISUAL)    */
           /* ============================================================ */
           <div className="space-y-4">
-            {/* Filtro aplicado (el catálogo está en el panel izquierdo → Filtros) */}
             <div className="bg-[#1a1a22] p-3.5 rounded-xl border border-[#292938] space-y-3">
               <h4 className="font-bold text-gray-200 text-xs flex items-center justify-between">
                 <span className="flex items-center space-x-1.5">
-                  <Palette className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Filtro: {FILTER_PRESETS.find((f) => f.id === (selectedClip.filterId || 'none'))?.name || 'Original'}</span>
+                  <Palette className="w-3.5 h-3.5 text-amber-400" />
+                  <span>
+                    {clipType === 'filter' ? 'Capa de Filtro' : 'Filtro'}:{' '}
+                    {FILTER_PRESETS.find((f) => f.id === (selectedClip.filterId || 'none'))?.name || 'Original'}
+                  </span>
                 </span>
                 <button
+                  type="button"
                   onClick={() => onOpenFilters?.()}
                   className="text-[10px] font-semibold text-cyan-400 hover:text-cyan-300"
                 >
-                  Cambiar
+                  Catálogo
                 </button>
               </h4>
+
+              {clipType === 'filter' && (
+                <>
+                  <select
+                    value={selectedClip.filterId || 'none'}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      const preset = FILTER_PRESETS.find((f) => f.id === nextId);
+                      updateSelected({
+                        filterId: nextId,
+                        name: nextId === 'none' ? 'Ajuste libre' : (preset?.name || nextId)
+                      });
+                    }}
+                    className="w-full bg-[#22222d] border border-[#323244] focus:border-amber-400 rounded-lg p-2 text-white font-medium outline-none text-xs"
+                  >
+                    {FILTER_PRESETS.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.id === 'none' ? 'Ajuste libre (Manual)' : f.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      let maxMediaDur = 0;
+                      tracks.forEach((t) =>
+                        t.clips.forEach((c) => {
+                          if (c.type === 'video' || c.type === 'audio' || c.type === 'image') {
+                            maxMediaDur = Math.max(maxMediaDur, c.start + c.duration);
+                          }
+                        })
+                      );
+                      const targetDur = maxMediaDur > 0 ? maxMediaDur : totalDuration;
+                      updateSelected({ start: 0, duration: Math.max(1, Math.round(targetDur * 100) / 100) });
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[10px] font-semibold transition-colors flex items-center justify-center space-x-1"
+                  >
+                    <Clock className="w-3 h-3" />
+                    <span>Extender a Todo el Video ({Math.round(totalDuration)}s)</span>
+                  </button>
+                </>
+              )}
+
               {selectedClip.filterId && selectedClip.filterId !== 'none' && (
                 <div>
                   <div className="flex justify-between text-[11px] text-gray-400 mb-1">
                     <span>Intensidad</span>
-                    <span className="font-mono text-cyan-400">
+                    <span className="font-mono text-amber-400">
                       {Math.round((selectedClip.filterIntensity ?? 1) * 100)}%
                     </span>
                   </div>
@@ -270,7 +317,7 @@ function PropertiesPanel({
                     step="0.05"
                     value={selectedClip.filterIntensity ?? 1}
                     onChange={(e) => updateSelected({ filterIntensity: Number(e.target.value) })}
-                    className="w-full h-1.5 bg-[#282835] rounded appearance-none cursor-pointer accent-cyan-400"
+                    className="w-full h-1.5 bg-[#282835] rounded appearance-none cursor-pointer accent-amber-400"
                   />
                 </div>
               )}

@@ -805,6 +805,10 @@ select:focus-visible {
   display: none;
 }
 
+.studio-player-stage {
+  container-type: size;
+}
+
 .studio-player.is-fullscreen {
   border-radius: 0;
   background: #000;

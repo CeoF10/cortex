@@ -38,6 +38,7 @@ function MediaPanel({
   activeSubtitleId,
   selectedClip,
   onApplyFilter,
+  onAddFilterToTimeline,
   onApplyFilterToAll,
   transitionTarget,
   onApplyTransition,
@@ -449,7 +450,9 @@ function MediaPanel({
       {activeTab === 'filters' && (
         <FiltersTab
           selectedClip={selectedClip}
+          mediaPool={mediaPool}
           onApplyFilter={onApplyFilter}
+          onAddFilterToTimeline={onAddFilterToTimeline}
           onApplyFilterToAll={onApplyFilterToAll}
         />
       )}

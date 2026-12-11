@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, memo } from 'react';
-import { Check, Wand2, Layers, X } from 'lucide-react';
+import { Check, Wand2, Layers, X, Plus } from 'lucide-react';
 import {
   FILTER_PRESETS,
   TRANSITIONS,
@@ -33,35 +33,34 @@ const TabHint = ({ children }) => (
   <p className="text-[11px] text-gray-500 leading-snug">{children}</p>
 );
 
-export const FiltersTab = memo(function FiltersTab({ selectedClip, onApplyFilter, onApplyFilterToAll }) {
-  const canFilter = selectedClip && (selectedClip.type === 'video' || selectedClip.type === 'image');
-  const activeId = canFilter ? selectedClip.filterId || 'none' : null;
-  const thumb = canFilter && selectedClip.thumbnail ? selectedClip.thumbnail : SAMPLE_IMAGE;
+export const FiltersTab = memo(function FiltersTab({
+  selectedClip,
+  mediaPool = [],
+  onApplyFilter,
+  onAddFilterToTimeline
+}) {
+  const isFilterClipSelected = selectedClip?.type === 'filter';
+  const activeId = isFilterClipSelected ? selectedClip.filterId || 'none' : null;
+  const thumb =
+    (selectedClip && selectedClip.thumbnail) ||
+    mediaPool.find((m) => m.thumbnail)?.thumbnail ||
+    SAMPLE_IMAGE;
 
   return (
     <div className="flex-1 flex flex-col p-3 overflow-y-auto gap-3">
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         <div className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-300 uppercase tracking-wider">
-          <Wand2 className="w-3.5 h-3.5 text-cyan-400" />
+          <Wand2 className="w-3.5 h-3.5 text-amber-400" />
           <span>Filtros ({FILTER_PRESETS.length - 1})</span>
         </div>
-        {canFilter ? (
-          <div className="flex items-center justify-between gap-2">
-            <TabHint>Se aplica a «{selectedClip.name || 'clip'}». La intensidad se ajusta en Propiedades → Filtros.</TabHint>
-            <span
-              role="button"
-              tabIndex={0}
-              onClick={() => onApplyFilterToAll(activeId)}
-              onKeyDown={(e) => e.key === 'Enter' && onApplyFilterToAll(activeId)}
-              title="Aplicar este filtro a todos los videos e imágenes"
-              className="flex-shrink-0 flex items-center gap-1 px-2 py-1 rounded bg-[#202028] hover:bg-[#2b2b35] border border-[#2e2e3a] text-[10px] text-gray-300 cursor-pointer"
-            >
-              <Layers className="w-3 h-3" />
-              A todos
-            </span>
-          </div>
+        {isFilterClipSelected ? (
+          <TabHint>
+            Capa «{selectedClip.name || 'Filtro'}» seleccionada: haz clic para cambiar su estilo, o pulsa + / arrastra para añadir otra capa.
+          </TabHint>
         ) : (
-          <TabHint>Selecciona un video o una imagen en la línea de tiempo para aplicarle un filtro.</TabHint>
+          <TabHint>
+            Haz clic o arrastra un filtro a la línea de tiempo para añadir una capa de filtro ajustable (como en CapCut).
+          </TabHint>
         )}
       </div>
 
@@ -69,19 +68,36 @@ export const FiltersTab = memo(function FiltersTab({ selectedClip, onApplyFilter
         {FILTER_PRESETS.map((preset) => {
           const params = presetParams(preset);
           const isActive = preset.id === activeId;
+          const displayName = preset.id === 'none' ? 'Ajuste libre' : preset.name;
           return (
             <div
               key={preset.id}
               role="button"
               tabIndex={0}
-              aria-disabled={!canFilter}
-              onClick={() => canFilter && onApplyFilter(preset.id)}
-              onKeyDown={(e) => e.key === 'Enter' && canFilter && onApplyFilter(preset.id)}
-              className={`min-w-0 flex flex-col gap-1 ${canFilter ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'}`}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = 'copy';
+                e.dataTransfer.setData('application/x-cortex-filter-preset', JSON.stringify(preset));
+              }}
+              onClick={() => {
+                if (isFilterClipSelected && onApplyFilter) {
+                  onApplyFilter(preset.id);
+                } else if (onAddFilterToTimeline) {
+                  onAddFilterToTimeline(preset);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  if (isFilterClipSelected && onApplyFilter) onApplyFilter(preset.id);
+                  else if (onAddFilterToTimeline) onAddFilterToTimeline(preset);
+                }
+              }}
+              title={`Clic para ${isFilterClipSelected ? 'cambiar a' : 'añadir'} «${displayName}» o arrastra a cualquier pista`}
+              className="group min-w-0 flex flex-col gap-1 cursor-grab active:cursor-grabbing"
             >
               <div
                 className={`relative w-full aspect-video rounded-md overflow-hidden border-2 transition-colors ${
-                  isActive ? 'border-cyan-400' : 'border-transparent hover:border-[#3a4a55]'
+                  isActive ? 'border-amber-400' : 'border-transparent hover:border-amber-400/70'
                 }`}
               >
                 <img
@@ -100,13 +116,24 @@ export const FiltersTab = memo(function FiltersTab({ selectedClip, onApplyFilter
                   />
                 )}
                 {isActive && (
-                  <div className="absolute top-1 right-1 w-4 h-4 rounded-full bg-cyan-400 flex items-center justify-center">
+                  <div className="absolute top-1 left-1 w-4 h-4 rounded-full bg-amber-400 flex items-center justify-center shadow">
                     <Check className="w-3 h-3 text-black" />
                   </div>
                 )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onAddFilterToTimeline?.(preset);
+                  }}
+                  title={`Añadir capa de filtro «${displayName}» en el cabezal`}
+                  className="absolute bottom-1 right-1 w-5 h-5 rounded-full bg-black/75 hover:bg-amber-400 text-amber-300 hover:text-black flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all shadow"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
               </div>
-              <span className={`text-[11px] truncate text-center ${isActive ? 'text-cyan-300 font-semibold' : 'text-gray-300'}`}>
-                {preset.name}
+              <span className={`text-[11px] truncate text-center ${isActive ? 'text-amber-300 font-semibold' : 'text-gray-300'}`}>
+                {displayName}
               </span>
             </div>
           );

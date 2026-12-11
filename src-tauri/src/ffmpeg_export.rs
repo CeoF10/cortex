@@ -746,6 +746,7 @@ where
     let mut visual_image_clips: Vec<CleanClip> = Vec::new();
     let mut eligible_audio_clips: Vec<CleanClip> = Vec::new();
     let mut text_clips: Vec<CleanClip> = Vec::new();
+    let mut filter_layer_clips: Vec<CleanClip> = Vec::new();
     let mut sanitized_tracks: Vec<(bool, Vec<CleanClip>)> = Vec::new();
 
     for (t_idx, track) in raw_tracks.into_iter().take(MAX_TRACKS).enumerate() {
@@ -781,6 +782,11 @@ where
                 "text" => {
                     if !is_hidden && !clip.text.trim().is_empty() {
                         text_clips.push(clip.clone());
+                    }
+                }
+                "filter" => {
+                    if !is_hidden {
+                        filter_layer_clips.push(clip.clone());
                     }
                 }
                 _ => {}
@@ -1053,6 +1059,43 @@ where
             "[{current_video_out}][{shifted_tag}]overlay=x=0:y=0:eof_action=pass:enable='between(t,{chain_start},{chain_end})'[{out_tag}]"
         ));
         current_video_out = out_tag;
+    }
+
+    // Capas de filtro estilo CapCut (se aplican sobre el video en su rango exacto, antes de subtítulos)
+    if !filter_layer_clips.is_empty() {
+        filter_layer_clips.sort_by(|a, b| {
+            a.track_index
+                .cmp(&b.track_index)
+                .then_with(|| a.start.total_cmp(&b.start))
+        });
+        for (fi, fc) in filter_layer_clips.iter().enumerate() {
+            let fp = compute_filter_params(
+                fc.filter_id.as_deref(),
+                fc.filter_intensity,
+                fc.brightness,
+                fc.contrast,
+                fc.saturate,
+                fc.hue,
+                fc.blur,
+                fc.vignette,
+            );
+            let chain = build_ffmpeg_filter_chain(fp, blur_scale);
+            if chain.is_empty() {
+                continue;
+            }
+            let start = fc.start;
+            let end = fc.start + fc.duration;
+            let base_tag = format!("fl_base_{fi}");
+            let src_tag = format!("fl_src_{fi}");
+            let fx_tag = format!("fl_fx_{fi}");
+            let out_tag = format!("fl_out_{fi}");
+            filter_parts.push(format!("[{current_video_out}]split[{base_tag}][{src_tag}]"));
+            filter_parts.push(format!("[{src_tag}]format=rgba,{}[{fx_tag}]", chain.join(",")));
+            filter_parts.push(format!(
+                "[{base_tag}][{fx_tag}]overlay=x=0:y=0:eof_action=pass:enable='between(t,{start:.3},{end:.3})'[{out_tag}]"
+            ));
+            current_video_out = out_tag;
+        }
     }
 
     if let Some(ref ass_path) = temp_ass_path {

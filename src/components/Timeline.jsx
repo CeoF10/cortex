@@ -22,7 +22,8 @@ import {
   SkipForward,
   ArrowLeftToLine,
   ArrowRightToLine,
-  Shuffle
+  Shuffle,
+  Wand2
 } from 'lucide-react';
 import { getTrackTransitions, TRANSITION_BY_ID } from '../../shared/effects.mjs';
 import { formatTimecode } from '../utils/timeFormat';
@@ -105,6 +106,9 @@ const TrackLane = memo(function TrackLane({
         } else if (clip.type === 'text') {
           clipBg = 'bg-purple-900/40 hover:bg-purple-900/60 border-purple-800/60 text-purple-200';
           icon = <Type className="w-3.5 h-3.5 text-purple-400 flex-shrink-0" />;
+        } else if (clip.type === 'filter') {
+          clipBg = 'bg-amber-900/45 hover:bg-amber-900/65 border-amber-500/60 text-amber-100';
+          icon = <Wand2 className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />;
         }
 
         return (
@@ -154,7 +158,28 @@ const TrackLane = memo(function TrackLane({
             )}
 
             {/* Contenido del clip con etiquetas responsivas que no se rompen con zoom mínimo */}
-            {clip.type === 'text' ? (
+            {clip.type === 'filter' ? (
+              <div className="flex items-center px-1.5 w-full h-full pointer-events-none z-10 select-none overflow-hidden">
+                {width >= 48 && (
+                  <div className="p-0.5 rounded bg-amber-950/80 border border-amber-400/40 flex-shrink-0 mr-1.5 shadow-sm">
+                    <Wand2 className="w-3 h-3 text-amber-300" />
+                  </div>
+                )}
+                <span className="text-[11px] font-semibold text-amber-100 truncate flex-1 drop-shadow-sm tracking-wide">
+                  {clip.name || 'Filtro'}
+                </span>
+                {width >= 110 && (
+                  <span className="text-[9px] font-mono text-amber-200/90 ml-1 flex-shrink-0 bg-amber-950/70 px-1 py-0.5 rounded">
+                    {Math.round((clip.filterIntensity ?? 1) * 100)}%
+                  </span>
+                )}
+                {width >= 80 && (
+                  <span className="text-[9px] font-mono text-amber-300/80 ml-1 flex-shrink-0 bg-amber-950/60 px-1 py-0.5 rounded">
+                    {clip.duration.toFixed(1)}s
+                  </span>
+                )}
+              </div>
+            ) : clip.type === 'text' ? (
               <div className="flex items-center px-1.5 w-full h-full pointer-events-none z-10 select-none overflow-hidden">
                 {width >= 75 && (
                   <div className="p-0.5 rounded bg-purple-950/70 border border-purple-500/30 flex-shrink-0 mr-1.5 shadow-sm">
@@ -241,6 +266,7 @@ export default function Timeline({
   isPlaying = false,
   onDropMediaToTrack,
   onDropTextToTrack,
+  onDropFilterToTrack,
   onDropFilesToTrack
 }) {
   const containerRef = useRef(null);
@@ -354,6 +380,7 @@ export default function Timeline({
     return (
       types.includes('application/x-cortex-media') ||
       types.includes('application/x-cortex-text-preset') ||
+      types.includes('application/x-cortex-filter-preset') ||
       types.includes('Files')
     );
   };
@@ -415,11 +442,22 @@ export default function Timeline({
         return;
       }
 
+      const filterJson = e.dataTransfer.getData('application/x-cortex-filter-preset');
+      if (filterJson && onDropFilterToTrack) {
+        try {
+          const preset = JSON.parse(filterJson);
+          onDropFilterToTrack(preset, { targetTrackId: trackId, startTime: time });
+        } catch (err) {
+          console.error('Error al soltar filtro en la pista:', err);
+        }
+        return;
+      }
+
       if (e.dataTransfer.files?.length && onDropFilesToTrack) {
         onDropFilesToTrack(e.dataTransfer.files, trackId, time);
       }
     },
-    [getTrackIdAtClientY, getTimeAtClientX, onDropMediaToTrack, onDropTextToTrack, onDropFilesToTrack]
+    [getTrackIdAtClientY, getTimeAtClientX, onDropMediaToTrack, onDropTextToTrack, onDropFilterToTrack, onDropFilesToTrack]
   );
 
   // Duración visual
@@ -1227,8 +1265,8 @@ export default function Timeline({
 
         const remaining = t.clips.filter((c) => c.id !== selectedClipId);
 
-        // Los subtítulos, textos y audios NUNCA deben retroceder al borrar uno; se quedan exactamente donde están
-        if (!isMagnetic || clipToDelete.isSubtitle || clipToDelete.type === 'text' || clipToDelete.type === 'audio') {
+        // Los subtítulos, textos, filtros y audios NUNCA deben retroceder al borrar uno; se quedan exactamente donde están
+        if (!isMagnetic || clipToDelete.isSubtitle || clipToDelete.type === 'text' || clipToDelete.type === 'audio' || clipToDelete.type === 'filter') {
           return { ...t, clips: remaining };
         }
 

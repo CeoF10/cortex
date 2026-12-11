@@ -10,7 +10,7 @@ import ExportModal from './components/ExportModal';
 import { SUBTITLE_THEMES, SUBTITLE_BG_MODES } from './utils/presets';
 import { isTypingTarget } from './utils/dom';
 import { normalizeMediaUrl } from './utils/mediaUrl';
-import { findPreviousAdjacentClip, isTransitionableClip, DEFAULT_TRANSITION_DURATION } from '../shared/effects.mjs';
+import { FILTER_PRESETS, findPreviousAdjacentClip, isTransitionableClip, DEFAULT_TRANSITION_DURATION } from '../shared/effects.mjs';
 
 const STORAGE_KEY = 'cortex_projects_v2';
 const LEGACY_STORAGE_KEY = 'capcut_projects_v2';
@@ -837,10 +837,82 @@ export default function App() {
     );
   }, [updateTracks]);
 
+  // Añadir un bloque/capa de filtro estilo CapCut en su propia pista (o en la pista donde se suelte)
+  const handleAddFilterToTimeline = useCallback((presetOrId, options = {}) => {
+    const preset =
+      typeof presetOrId === 'string'
+        ? FILTER_PRESETS.find((f) => f.id === presetOrId) || FILTER_PRESETS[1]
+        : presetOrId || FILTER_PRESETS[1];
+    if (!preset) return;
+
+    const { targetTrackId = null, startTime = null } = options || {};
+    const hasExplicitStart = typeof startTime === 'number' && Number.isFinite(startTime);
+    const finalStart = hasExplicitStart
+      ? Math.max(0, Math.round(startTime * 100) / 100)
+      : Math.round(currentTimeRef.current * 100) / 100;
+
+    updateTracks((prevTracks) => {
+      const workingTracks = [...prevTracks];
+      let targetIdx = targetTrackId ? workingTracks.findIndex((t) => t.id === targetTrackId) : -1;
+
+      if (targetIdx === -1) {
+        // Reutilizar una pista que ya tenga filtros y no se solape en ese instante
+        targetIdx = workingTracks.findIndex(
+          (t) =>
+            t.clips.some((c) => c.type === 'filter') &&
+            !t.clips.some((c) => finalStart < c.start + c.duration && finalStart + 5.0 > c.start)
+        );
+      }
+
+      if (targetIdx === -1) {
+        // Buscar una pista vacía que no sea la Pista 1 principal (índice 0)
+        targetIdx = workingTracks.findIndex((t, idx) => idx > 0 && t.clips.length === 0);
+      }
+
+      if (targetIdx === -1) {
+        // Crear una nueva pista dedicada para filtros (como en CapCut)
+        workingTracks.push({
+          id: `track_${Date.now()}_filter`,
+          name: `Filtros ${workingTracks.filter((t) => t.clips.some((c) => c.type === 'filter')).length + 1}`,
+          muted: false,
+          hidden: false,
+          clips: []
+        });
+        targetIdx = workingTracks.length - 1;
+      }
+
+      const newFilterClip = {
+        id: 'filter_' + Date.now() + '_' + Math.random().toString(36).substring(7),
+        type: 'filter',
+        name: preset.id === 'none' ? 'Ajuste libre' : preset.name,
+        filterId: preset.id,
+        filterIntensity: 1,
+        start: finalStart,
+        duration: 5.0
+      };
+
+      setSelectedClipId(newFilterClip.id);
+
+      return workingTracks.map((t, idx) =>
+        idx === targetIdx ? { ...t, clips: [...t.clips, newFilterClip] } : t
+      );
+    });
+  }, [updateTracks]);
+
   const handleApplyFilter = useCallback((filterId) => {
-    if (!selectedClip || !isTransitionableClip(selectedClip)) return;
-    updateClipById(selectedClip.id, { filterId, filterIntensity: selectedClip.filterIntensity ?? 1 });
-  }, [selectedClip, updateClipById]);
+    const preset = FILTER_PRESETS.find((f) => f.id === filterId);
+    if (selectedClip?.type === 'filter') {
+      updateClipById(selectedClip.id, {
+        filterId,
+        name: filterId === 'none' ? 'Ajuste libre' : (preset?.name || filterId),
+        filterIntensity: selectedClip.filterIntensity ?? 1
+      });
+      return;
+    }
+    if (preset) {
+      handleAddFilterToTimeline(preset);
+    }
+  }, [selectedClip, updateClipById, handleAddFilterToTimeline]);
 
   const handleApplyFilterToAll = useCallback((filterId) => {
     updateTracks((prev) =>
@@ -973,6 +1045,7 @@ export default function App() {
           activeSubtitleId={activeSubtitleId}
           selectedClip={selectedClip}
           onApplyFilter={handleApplyFilter}
+          onAddFilterToTimeline={handleAddFilterToTimeline}
           onApplyFilterToAll={handleApplyFilterToAll}
           transitionTarget={stableTransitionTarget}
           onApplyTransition={handleApplyTransition}
@@ -1016,6 +1089,7 @@ export default function App() {
         isPlaying={isPlaying}
         onDropMediaToTrack={handleAddMediaToTimeline}
         onDropTextToTrack={handleAddTextToTimeline}
+        onDropFilterToTrack={handleAddFilterToTimeline}
         onDropFilesToTrack={handleDropFilesToTrack}
       />
 

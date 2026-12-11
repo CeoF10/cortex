@@ -29,6 +29,7 @@ export default function CanvasPlayer({
 }) {
   const containerRef = useRef(null);
   const internalCanvasRef = useRef(null);
+  const overlayCanvasRef = useRef(null);
   const activeCanvas = canvasRef || internalCanvasRef;
 
   const [isMuted, setIsMuted] = useState(false);
@@ -273,7 +274,7 @@ export default function CanvasPlayer({
 
     target.save();
     const cssFilter = buildCssFilter(params);
-    if (cssFilter !== 'none') {
+    if (cssFilter !== 'none' && typeof target.filter === 'string') {
       target.filter = cssFilter;
     }
     const userScale = clip.scale !== undefined ? clip.scale : 1;
@@ -326,6 +327,7 @@ export default function CanvasPlayer({
 
     // 1. Pistas visuales (videos e imágenes) con filtros, viñeta y transiciones
     const items = [];
+    const activeFilterClips = [];
     tracks.forEach((track, trackIndex) => {
       if (track.hidden) return;
       const inTransition = new Set();
@@ -339,6 +341,12 @@ export default function CanvasPlayer({
       });
       track.clips.forEach((clip) => {
         if (
+          clip.type === 'filter' &&
+          time >= clip.start &&
+          time < clip.start + clip.duration
+        ) {
+          activeFilterClips.push(clip);
+        } else if (
           (clip.type === 'video' || clip.type === 'image') &&
           !inTransition.has(clip.id) &&
           time >= clip.start &&
@@ -357,9 +365,16 @@ export default function CanvasPlayer({
       return a.trackIndex - b.trackIndex;
     });
 
+    const supportsCtxFilter = typeof ctx.filter === 'string';
+    const cssFilterStack = [];
+
     items.forEach((item) => {
       if (item.clip) {
         drawVisualClip(ctx, item.clip, time, width, height);
+        if (!supportsCtxFilter) {
+          const clipFilter = buildCssFilter(getClipFilterParams(item.clip));
+          if (clipFilter !== 'none') cssFilterStack.push(clipFilter);
+        }
         return;
       }
       // Transición: cada clip se pinta en su capa (el saliente congela su último frame
@@ -377,7 +392,49 @@ export default function CanvasPlayer({
       drawTransition(ctx, type, layerA, layerB, progress, width, height);
     });
 
-    // 2. Renderizar Textos y Subtítulos con Karaoke y colores virales
+    // 1b. Capas de filtro estilo CapCut (pistas de ajuste activas en este instante)
+    // Se aplican mediante CSS filter GPU-acelerado en el canvas visual (100% compatible con WebKitGTK/WebView2/Safari)
+    // y su viñeta se dibuja directamente sobre el cuadro de video (antes de textos/subtítulos).
+    activeFilterClips.forEach((fc) => {
+      const fp = getClipFilterParams(fc);
+      const css = buildCssFilter(fp);
+      if (css !== 'none') {
+        cssFilterStack.push(css);
+      }
+      if (fp.vignette > 0.001) {
+        ctx.save();
+        const radius = Math.hypot(width / 2, height / 2);
+        const gradient = ctx.createRadialGradient(width / 2, height / 2, 0, width / 2, height / 2, radius);
+        for (let i = 0; i <= 10; i++) {
+          const r = i / 10;
+          gradient.addColorStop(r, `rgba(0,0,0,${vignetteDarkness(fp.vignette, r).toFixed(4)})`);
+        }
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, width, height);
+        ctx.restore();
+      }
+    });
+
+    const nextCanvasFilter = cssFilterStack.length > 0 ? cssFilterStack.join(' ') : 'none';
+    if (canvas.style.filter !== nextCanvasFilter) {
+      canvas.style.filter = nextCanvasFilter;
+    }
+
+    // 2. Renderizar Textos y Subtítulos en la capa superior (sin que los filtros de video los distorsionen)
+    const overlayCanvas = overlayCanvasRef.current;
+    let textCtx = ctx;
+    if (overlayCanvas) {
+      if (overlayCanvas.width !== width || overlayCanvas.height !== height) {
+        overlayCanvas.width = width;
+        overlayCanvas.height = height;
+      }
+      const octx = overlayCanvas.getContext('2d');
+      if (octx) {
+        octx.clearRect(0, 0, width, height);
+        textCtx = octx;
+      }
+    }
+
     tracks.forEach((track) => {
       if (track.hidden) return;
       const activeTexts = track.clips.filter(
@@ -388,19 +445,19 @@ export default function CanvasPlayer({
         const relTime = time - t.start;
         const anim = calculateClipAnimation(t, relTime, t.duration, width, height);
 
-        ctx.save();
-        ctx.globalAlpha = Math.max(0, Math.min(1, anim.opacity));
+        textCtx.save();
+        textCtx.globalAlpha = Math.max(0, Math.min(1, anim.opacity));
 
         const fontSize = (t.fontSize || 42) * (height / 1080);
-        ctx.font = `bold ${fontSize}px ${t.fontFamily || 'Montserrat, sans-serif'}`;
-        ctx.textBaseline = 'middle';
+        textCtx.font = `bold ${fontSize}px ${t.fontFamily || 'Montserrat, sans-serif'}`;
+        textCtx.textBaseline = 'middle';
 
         const posX = width / 2 + anim.translateX;
         const posY = height * ((t.positionY !== undefined ? t.positionY : 87) / 100) + anim.translateY;
 
-        ctx.translate(posX, posY);
-        if (anim.rotate) ctx.rotate(anim.rotate);
-        if (anim.scale !== 1) ctx.scale(anim.scale, anim.scale);
+        textCtx.translate(posX, posY);
+        if (anim.rotate) textCtx.rotate(anim.rotate);
+        if (anim.scale !== 1) textCtx.scale(anim.scale, anim.scale);
 
         const paddingX = 22 * (height / 1080);
         const paddingY = 12 * (height / 1080);
@@ -435,22 +492,22 @@ export default function CanvasPlayer({
             activeWordIndex = Math.floor(progress * words.length);
           }
 
-          const spaceWidth = ctx.measureText(' ').width;
-          const wordMetrics = words.map((w) => ({ word: w, width: ctx.measureText(w).width }));
+          const spaceWidth = textCtx.measureText(' ').width;
+          const wordMetrics = words.map((w) => ({ word: w, width: textCtx.measureText(w).width }));
           const totalWidth = wordMetrics.reduce((sum, item) => sum + item.width, 0) + (words.length - 1) * spaceWidth;
 
           if (t.bgColor && t.bgColor !== 'transparent') {
-            ctx.fillStyle = t.bgColor;
+            textCtx.fillStyle = t.bgColor;
             const radius = 8 * (height / 1080);
             const boxW = totalWidth + paddingX * 2;
             const boxH = fontSize + paddingY * 2;
-            ctx.beginPath();
-            ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, radius);
-            ctx.fill();
+            textCtx.beginPath();
+            textCtx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, radius);
+            textCtx.fill();
           }
 
           let currentX = -totalWidth / 2;
-          ctx.textAlign = 'left';
+          textCtx.textAlign = 'left';
 
           words.forEach((w, i) => {
             const isHighlight = i === activeWordIndex;
@@ -458,53 +515,53 @@ export default function CanvasPlayer({
             const metrics = wordMetrics[i];
 
             if (isHighlight) {
-              ctx.save();
-              ctx.shadowColor = t.highlightColor || '#00E5FF';
-              ctx.shadowBlur = 12 * (height / 1080);
+              textCtx.save();
+              textCtx.shadowColor = t.highlightColor || '#00E5FF';
+              textCtx.shadowBlur = 12 * (height / 1080);
             }
 
             if (t.strokeWidth && t.strokeWidth > 0 && t.strokeColor) {
-              ctx.strokeStyle = t.strokeColor;
-              ctx.lineWidth = t.strokeWidth * (height / 1080);
-              ctx.strokeText(w, currentX, 0);
+              textCtx.strokeStyle = t.strokeColor;
+              textCtx.lineWidth = t.strokeWidth * (height / 1080);
+              textCtx.strokeText(w, currentX, 0);
             }
 
-            ctx.fillStyle = wordColor;
-            ctx.fillText(w, currentX, 0);
+            textCtx.fillStyle = wordColor;
+            textCtx.fillText(w, currentX, 0);
 
             if (isHighlight) {
-              ctx.restore();
+              textCtx.restore();
             }
 
             currentX += metrics.width + spaceWidth;
           });
         } else {
           const displayText = t.uppercase ? (t.text || '').toUpperCase() : (t.text || '');
-          ctx.textAlign = 'center';
-          const metrics = ctx.measureText(displayText);
+          textCtx.textAlign = 'center';
+          const metrics = textCtx.measureText(displayText);
           const textWidth = metrics.width;
           const boxHeight = fontSize + paddingY * 2;
           const boxWidth = textWidth + paddingX * 2;
 
           if (t.bgColor && t.bgColor !== 'transparent') {
-            ctx.fillStyle = t.bgColor;
+            textCtx.fillStyle = t.bgColor;
             const radius = 8 * (height / 1080);
-            ctx.beginPath();
-            ctx.roundRect(-boxWidth / 2, -boxHeight / 2, boxWidth, boxHeight, radius);
-            ctx.fill();
+            textCtx.beginPath();
+            textCtx.roundRect(-boxWidth / 2, -boxHeight / 2, boxWidth, boxHeight, radius);
+            textCtx.fill();
           }
 
           if (t.strokeWidth && t.strokeWidth > 0 && t.strokeColor && t.strokeColor !== 'transparent') {
-            ctx.strokeStyle = t.strokeColor;
-            ctx.lineWidth = t.strokeWidth * (height / 1080);
-            ctx.strokeText(displayText, 0, 0);
+            textCtx.strokeStyle = t.strokeColor;
+            textCtx.lineWidth = t.strokeWidth * (height / 1080);
+            textCtx.strokeText(displayText, 0, 0);
           }
 
-          ctx.fillStyle = t.color || '#FFFFFF';
-          ctx.fillText(displayText, 0, 0);
+          textCtx.fillStyle = t.color || '#FFFFFF';
+          textCtx.fillText(displayText, 0, 0);
         }
 
-        ctx.restore();
+        textCtx.restore();
       });
     });
   }, [tracks, transitionsByTrack, drawVisualClip, getCanvasDimensions, activeCanvas]);
@@ -822,13 +879,33 @@ export default function CanvasPlayer({
           isFullView ? 'p-0 bg-black' : 'px-4 py-2'
         }`}
       >
-        <div className="relative w-full h-full flex items-center justify-center">
+        <div
+          className={`relative overflow-hidden bg-black flex items-center justify-center ${
+            isFullView ? '' : 'rounded shadow-2xl'
+          }`}
+          style={{
+            width:
+              aspectRatio === '9:16'
+                ? 'min(100cqw, calc(100cqh * 9 / 16))'
+                : aspectRatio === '1:1'
+                ? 'min(100cqw, 100cqh)'
+                : 'min(100cqw, calc(100cqh * 16 / 9))',
+            height:
+              aspectRatio === '9:16'
+                ? 'min(100cqh, calc(100cqw * 16 / 9))'
+                : aspectRatio === '1:1'
+                ? 'min(100cqh, 100cqw)'
+                : 'min(100cqh, calc(100cqw * 9 / 16))'
+          }}
+        >
           <canvas
             ref={activeCanvas}
-            className={`block cursor-pointer ${
-              isFullView ? 'w-full h-full object-contain' : 'max-w-full max-h-full w-auto h-auto rounded shadow-2xl bg-black'
-            }`}
+            className="w-full h-full block cursor-pointer"
             onClick={() => setIsPlaying(!isPlaying)}
+          />
+          <canvas
+            ref={overlayCanvasRef}
+            className="absolute inset-0 w-full h-full block pointer-events-none"
           />
 
           {!isPlaying && (

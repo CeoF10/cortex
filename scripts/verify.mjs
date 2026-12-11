@@ -162,7 +162,8 @@ await check('Renderizado completo de componentes UI (Inicio, Editor, 5 pestañas
       { id: 'c1', type: 'video', name: 'v.mp4', start: 0, duration: 5 },
       { id: 'c2', type: 'image', name: 'i.png', start: 0, duration: 3 },
       { id: 'c3', type: 'text', text: 'Hola', start: 0, duration: 2, isSubtitle: true },
-      { id: 'c4', type: 'audio', name: 'a.mp3', start: 0, duration: 4, volume: 0, muted: true }
+      { id: 'c4', type: 'audio', name: 'a.mp3', start: 0, duration: 4, volume: 0, muted: true },
+      { id: 'c5', type: 'filter', name: 'Cine', filterId: 'cinema', filterIntensity: 1, start: 0, duration: 5 }
     ]) {
       const html = renderToString(React.createElement(PropertiesPanel, {
         selectedClipId: clip.id,
