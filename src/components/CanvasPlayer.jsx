@@ -72,19 +72,16 @@ export default function CanvasPlayer({
   }, [tracks]);
 
   const getCanvasDimensions = useCallback(() => {
-    // En vista acoplada usar 720p (2.25x más rápido en WebKitGTK) y 1080p en pantalla completa;
-    // la exportación final con FFmpeg siempre usa la resolución elegida (1080p/720p).
-    const full = isFullView;
     switch (aspectRatio) {
       case '9:16':
-        return full ? { width: 1080, height: 1920 } : { width: 720, height: 1280 };
+        return { width: 1080, height: 1920 };
       case '1:1':
-        return full ? { width: 1080, height: 1080 } : { width: 720, height: 720 };
+        return { width: 1080, height: 1080 };
       case '16:9':
       default:
-        return full ? { width: 1920, height: 1080 } : { width: 1280, height: 720 };
+        return { width: 1920, height: 1080 };
     }
-  }, [aspectRatio, isFullView]);
+  }, [aspectRatio]);
 
   // Carga y precalentamiento de elementos multimedia
   useEffect(() => {
@@ -808,44 +805,55 @@ export default function CanvasPlayer({
       ref={containerRef}
       className={`studio-player bg-[#0d0d10] flex flex-col items-center justify-center overflow-hidden select-none ${
         isExpandedFallback
-          ? 'fixed inset-0 z-[90] !w-screen !h-screen !rounded-none !bg-black'
+          ? 'is-fullscreen fixed inset-0 z-[90] !w-screen !h-screen !rounded-none !bg-black'
           : isFullscreen
-          ? 'w-screen h-screen bg-black'
+          ? 'is-fullscreen w-screen h-screen bg-black'
           : 'flex-1 min-w-0 relative'
       }`}
     >
-      <div className="studio-player-heading"><span>Reproductor</span><span>{aspectRatio} · Vista previa</span></div>
-      <div className={`flex-1 min-h-0 w-full flex items-center justify-center relative ${isFullView ? 'p-4' : 'p-3'}`}>
-        <div
-          className={`relative max-w-full max-h-full rounded-lg overflow-hidden shadow-2xl bg-black border border-[#23232c] flex items-center justify-center transition-all ${
-            aspectRatio === '9:16'
-              ? 'aspect-[9/16] h-full'
-              : aspectRatio === '1:1'
-              ? 'aspect-square h-full'
-              : 'aspect-video w-full'
-          }`}
-        >
+      {!isFullView && (
+        <div className="studio-player-heading">
+          <span>Reproductor</span>
+          <span>{aspectRatio} · Vista previa</span>
+        </div>
+      )}
+      <div
+        className={`studio-player-stage flex-1 min-h-0 w-full flex items-center justify-center relative ${
+          isFullView ? 'p-0 bg-black' : 'px-4 py-2'
+        }`}
+      >
+        <div className="relative w-full h-full flex items-center justify-center">
           <canvas
             ref={activeCanvas}
-            className="w-full h-full object-contain cursor-pointer"
+            className={`block cursor-pointer ${
+              isFullView ? 'w-full h-full object-contain' : 'max-w-full max-h-full w-auto h-auto rounded shadow-2xl bg-black'
+            }`}
             onClick={() => setIsPlaying(!isPlaying)}
           />
 
           {!isPlaying && (
             <div
               onClick={() => setIsPlaying(true)}
-              className="absolute inset-0 flex items-center justify-center bg-black/20 hover:bg-black/10 cursor-pointer group transition-colors"
+              className="absolute inset-0 flex items-center justify-center cursor-pointer group"
             >
-              <div className="w-14 h-14 rounded-full bg-cyan-500/90 text-black flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform">
-                <Play className="w-7 h-7 ml-1 fill-black" />
+              <div className="w-14 h-14 rounded-full bg-black/50 backdrop-blur-sm border border-white/15 text-slate-100 flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform">
+                <Play className="w-7 h-7 ml-1 fill-current" />
               </div>
             </div>
           )}
         </div>
       </div>
 
-      {/* Barra de control y transporte del reproductor */}
-      <div className="h-12 w-full bg-[#141418] border-t border-[#23232c] flex items-center justify-between px-6 z-10 flex-shrink-0">
+      {/* Barra de control y transporte del reproductor (flotante sobre el video en pantalla completa) */}
+      <div
+        className={`studio-player-controls w-full flex items-center justify-between px-5 z-20 flex-shrink-0 transition-opacity ${
+          isFullView
+            ? `absolute bottom-0 left-0 right-0 h-16 bg-gradient-to-t from-black/90 via-black/55 to-transparent ${
+                isPlaying ? 'opacity-0 hover:opacity-100' : 'opacity-100'
+              }`
+            : 'h-14 bg-transparent'
+        }`}
+      >
         <div className="flex items-center space-x-2 text-xs font-mono text-gray-300">
           <span className="text-cyan-400 font-bold">{formatTimecode(currentTime)}</span>
           <span className="text-gray-600">/</span>

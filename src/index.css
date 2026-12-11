@@ -805,35 +805,9 @@ select:focus-visible {
   display: none;
 }
 
-.studio-player > div:nth-child(2) {
-  padding: 0 18px;
-}
-
-.studio-player > div:last-child {
-  border: 0;
-  background: transparent;
-  height: 60px;
-  padding-inline: 20px;
-}
-
-.studio-player > div:nth-child(2) > div {
-  border: 0;
-  box-shadow: none;
+.studio-player.is-fullscreen {
   border-radius: 0;
-}
-
-.studio-player > div:nth-child(2) > div > div {
-  background: transparent;
-}
-
-.studio-player > div:nth-child(2) > div > div > div {
-  background: transparent;
-  color: #cbd5e1;
-  box-shadow: none;
-}
-
-.studio-player > div:nth-child(2) > div > div > div svg {
-  fill: #cbd5e1;
+  background: #000;
 }
 
 .studio-media > div:first-child {
