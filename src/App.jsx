@@ -281,6 +281,10 @@ export default function App() {
   // Guardar cambios del proyecto activo
   useEffect(() => {
     if (viewMode === 'editor' && currentProjectId) {
+      const projectThumbnail =
+        tracks.flatMap((t) => t.clips).find((c) => c.thumbnail)?.thumbnail ||
+        mediaPool.find((m) => m.thumbnail)?.thumbnail ||
+        null;
       setProjects((prev) =>
         prev.map((p) => {
           if (p.id !== currentProjectId) return p;
@@ -292,6 +296,7 @@ export default function App() {
             tracks,
             totalDuration,
             clipCount: totalClipCount,
+            thumbnail: projectThumbnail,
             updatedAt: new Date().toISOString()
           };
         })
