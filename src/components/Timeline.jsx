@@ -268,6 +268,11 @@ export default function Timeline({
   const [dropTarget, setDropTarget] = useState(null); // { trackId, time } al arrastrar desde Medios / Texto / Archivos
   const [trimmingClip, setTrimmingClip] = useState(null); // { id, trackId, edge, initialMouseX, initialStart, initialDuration, initialOffset }
 
+  // Modo Magnético: pegado automático al cortar, eliminar o mover clips (activo por defecto)
+  const [isMagnetic, setIsMagnetic] = useState(true);
+  const [isSnappingPlayhead, setIsSnappingPlayhead] = useState(false);
+  const [snapGuide, setSnapGuide] = useState(null); // { time, label, type } indicador visual magnético al expandir/mover
+
   // Determinar la pista exacta bajo la coordenada Y del puntero (sin depender de elementFromPoint ni del trackId original)
   const getTrackIdAtClientY = useCallback((clientY) => {
     const container = scrollContainerRef.current;
@@ -416,11 +421,6 @@ export default function Timeline({
     },
     [getTrackIdAtClientY, getTimeAtClientX, onDropMediaToTrack, onDropTextToTrack, onDropFilesToTrack]
   );
-
-  // Modo Magnético: pegado automático al cortar, eliminar o mover clips (activo por defecto)
-  const [isMagnetic, setIsMagnetic] = useState(true);
-  const [isSnappingPlayhead, setIsSnappingPlayhead] = useState(false);
-  const [snapGuide, setSnapGuide] = useState(null); // { time, label, type } indicador visual magnético al expandir/mover
 
   // Duración visual
   const timelineDuration = Math.max(30, totalDuration + 10);
