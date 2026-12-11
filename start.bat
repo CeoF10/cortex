@@ -11,17 +11,12 @@ if not exist "%DIR%\dist\index.html" (
   call npm run build >nul 2>&1
 )
 
-if not exist "%BIN_RELEASE%" if not exist "%BIN_DEBUG%" (
-  cargo build --release --manifest-path "%DIR%\src-tauri\Cargo.toml"
+if not exist "%BIN_RELEASE%" (
+  cargo build --release --features custom-protocol --manifest-path "%DIR%\src-tauri\Cargo.toml"
 )
 
 if exist "%BIN_RELEASE%" (
   start "" "%BIN_RELEASE%" %*
-  exit /b 0
-)
-
-if exist "%BIN_DEBUG%" (
-  start "" "%BIN_DEBUG%" %*
   exit /b 0
 )
 

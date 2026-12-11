@@ -93,10 +93,8 @@ npm run build
 ok "Build de producción generado en dist/."
 
 RUST_BIN="$DIR/src-tauri/target/release/cortex"
-if [ "$FORCE_INSTALL" -eq 1 ] || [ ! -x "$RUST_BIN" ]; then
-  info "Compilando binario nativo Rust (Tauri)..."
-  cargo build --release --manifest-path "$DIR/src-tauri/Cargo.toml"
-fi
+info "Compilando binario nativo Rust (Tauri con frontend incrustado)..."
+cargo build --release --features custom-protocol --manifest-path "$DIR/src-tauri/Cargo.toml"
 [ -x "$RUST_BIN" ] || fail "No se pudo compilar el binario nativo de Cortex en Rust."
 ok "Binario nativo Rust listo en $RUST_BIN."
 

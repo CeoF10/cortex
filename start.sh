@@ -14,17 +14,22 @@ notify() {
   fi
 }
 
+# Evitar pantalla negra de WebKitGTK en Wayland con GPU NVIDIA/híbrida
+if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${WEBKIT_DISABLE_DMABUF_RENDERER:-}" ]; then
+  export WEBKIT_DISABLE_DMABUF_RENDERER=1
+fi
+
 # Compilar interfaz si falta dist/
 if [ ! -f "$DIR/dist/index.html" ]; then
   notify "Compilando interfaz de Cortex…"
   npm run build >/dev/null 2>&1
 fi
 
-# Compilar binario nativo Rust si no existe
-if [ ! -x "$BIN_RELEASE" ] && [ ! -x "$BIN_DEBUG" ]; then
+# Compilar binario nativo Rust si no existe (con custom-protocol para incrustar dist/)
+if [ ! -x "$BIN_RELEASE" ]; then
   if command -v cargo >/dev/null 2>&1; then
     notify "Compilando motor nativo Rust (primera vez)…"
-    cargo build --release --manifest-path "$DIR/src-tauri/Cargo.toml"
+    cargo build --release --features custom-protocol --manifest-path "$DIR/src-tauri/Cargo.toml"
   else
     notify "Falta Rust/Cargo. Ejecuta './scripts/install-linux.sh' en $DIR"
     echo "Error: falta Rust/Cargo. Instala rustup y ejecuta 'npm run build:desktop'." >&2
@@ -32,8 +37,4 @@ if [ ! -x "$BIN_RELEASE" ] && [ ! -x "$BIN_DEBUG" ]; then
   fi
 fi
 
-if [ -x "$BIN_RELEASE" ]; then
-  exec "$BIN_RELEASE" "$@"
-else
-  exec "$BIN_DEBUG" "$@"
-fi
+exec "$BIN_RELEASE" "$@"

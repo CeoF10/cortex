@@ -93,11 +93,9 @@ npm run build
 if ($LASTEXITCODE -ne 0) { Write-Fail "Falló la compilación de Vite (npm run build)." }
 Write-Ok "Build de producción generado en dist\."
 
-if ($Force -or -not (Test-Path $RustExe)) {
-  Write-Info "Compilando binario nativo Rust (Tauri)..."
-  cargo build --release --manifest-path (Join-Path $RootDir 'src-tauri\Cargo.toml')
-  if ($LASTEXITCODE -ne 0) { Write-Fail "Falló la compilación del binario Rust." }
-}
+Write-Info "Compilando binario nativo Rust (Tauri con frontend incrustado)..."
+cargo build --release --features custom-protocol --manifest-path (Join-Path $RootDir 'src-tauri\Cargo.toml')
+if ($LASTEXITCODE -ne 0) { Write-Fail "Falló la compilación del binario Rust." }
 if (-not (Test-Path $RustExe)) {
   Write-Fail "No se pudo compilar cortex.exe."
 }

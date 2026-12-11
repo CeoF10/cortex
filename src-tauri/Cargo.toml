@@ -23,6 +23,10 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 http = "1"
 
+[features]
+default = []
+custom-protocol = ["tauri/custom-protocol"]
+
 [profile.release]
 panic = "abort"
 codegen-units = 1

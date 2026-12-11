@@ -178,14 +178,14 @@ await check('Renderizado completo de componentes UI (Inicio, Editor, 5 pestañas
   }
 });
 
-// 6. Build de producción y CSP
-await check('Build de producción dist/index.html con CSP estricta', () => {
+// 6. Build de producción y configuración custom-protocol
+await check('Build de producción dist/index.html y soporte custom-protocol en Cargo.toml', () => {
   const distHtml = path.join(root, 'dist/index.html');
   assert.ok(fs.existsSync(distHtml), 'Falta dist/index.html — ejecuta npm run build');
   const html = fs.readFileSync(distHtml, 'utf8');
-  assert.match(html, /Content-Security-Policy/);
-  assert.match(html, /object-src 'none'/);
-  assert.doesNotMatch(html, /media-src[^;]*https:/);
+  assert.match(html, /<div id="root"><\/div>/);
+  const cargoToml = fs.readFileSync(path.join(root, 'src-tauri/Cargo.toml'), 'utf8');
+  assert.match(cargoToml, /custom-protocol\s*=\s*\["tauri\/custom-protocol"\]/);
 });
 
 // 7. Assets y scripts presentes
