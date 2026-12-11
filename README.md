@@ -1,6 +1,6 @@
 # Cortex
 
-Editor de video de escritorio multiplataforma (**Linux** y **Windows**) con línea de tiempo multipista, 20 filtros de color, 20 transiciones, subtítulos automáticos locales con IA (Faster-Whisper) y exportación nativa con FFmpeg (aceleración NVIDIA NVENC o CPU `libx264`).
+Editor de video de escritorio multiplataforma (**Linux** y **Windows**) construido con **Tauri v2 (Rust) + React**, línea de tiempo multipista, 20 filtros de color, 20 transiciones, subtítulos automáticos locales con IA (Faster-Whisper) y exportación nativa con FFmpeg (aceleración NVIDIA NVENC o CPU `libx264`).
 
 ![Referencia visual del editor de Cortex](assets/editor-reference.png)
 
@@ -8,23 +8,25 @@ Editor de video de escritorio multiplataforma (**Linux** y **Windows**) con lín
 
 ## Instalación rápida desde GitHub (Linux)
 
-### 1. Instalar requisitos previos (Node.js 20+, Git y FFmpeg)
+### 1. Instalar requisitos previos (Rust, Node.js 20+, WebKitGTK, Git y FFmpeg)
 
 Elige el comando según tu distribución:
 
 **Arch Linux / Omarchy / Manjaro**
 ```bash
-sudo pacman -S --needed git nodejs npm ffmpeg python
+sudo pacman -S --needed git nodejs npm rust webkit2gtk-4.1 gtk3 ffmpeg python
 ```
 
 **Ubuntu / Debian / Pop!_OS / Mint**
 ```bash
-sudo apt update && sudo apt install -y git nodejs npm ffmpeg python3 python3-venv
+sudo apt update && sudo apt install -y git nodejs npm build-essential libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev ffmpeg python3 python3-venv
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
 **Fedora**
 ```bash
-sudo dnf install -y git nodejs npm ffmpeg python3
+sudo dnf install -y git nodejs npm webkit2gtk4.1-devel gtk3-devel librsvg2-devel ffmpeg python3
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
 ### 2. Clonar e instalar Cortex (con acceso directo y comando `cortex`)
@@ -65,6 +67,7 @@ Abre **PowerShell** y ejecuta los siguientes bloques.
 ```powershell
 winget install --id Git.Git -e --accept-source-agreements --accept-package-agreements
 winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements
+winget install --id Rustlang.Rustup -e --accept-source-agreements --accept-package-agreements
 winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements
 ```
 
@@ -107,16 +110,22 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-windows.ps1 -Uninstal
 ## Comandos útiles de desarrollo y verificación
 
 ```bash
-# Modo desarrollo (Vite HMR + Electron)
+# Modo desarrollo (Vite HMR + Tauri/Rust)
 npm run dev
 
 # Compilar interfaz de producción
 npm run build
 
-# Abrir la app compilada
+# Compilar instalador nativo de escritorio (Tauri)
+npm run build:desktop
+
+# Abrir el binario nativo compilado en Rust
 npm start
 
-# Verificar seguridad, portabilidad (Windows/Linux) e integridad del build
+# Linter estático (ESLint + React Hooks)
+npm run lint
+
+# Suite completa: ESLint + cargo test + seguridad Tauri + renderizado UI
 npm run check
 ```
 
@@ -144,10 +153,10 @@ FFmpeg realiza la exportación. Cortex detecta automáticamente NVIDIA NVENC cua
 
 ## Arquitectura y seguridad
 
-- **Aislamiento de Electron**: `webSecurity: true`, `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, `webviewTag: false`, permisos web bloqueados por defecto y validación estricta de origen en todos los canales IPC.
-- **Protocolo `media://` seguro**: streaming local por rangos de bytes compatible con Windows y Linux, validado con lista blanca de extensiones multimedia, resolución `realpath` y protección contra lectura de rutas del sistema.
-- **Exportación y transcripción endurecidas**: sin invocaciones de shell (`execFile`/`spawn`), sanitización estricta de filtros FFmpeg y archivos `.ass`, y archivos temporales seguros vía `tempfile.mkstemp` / `crypto.randomBytes`.
-- **CSP estricta**: generada automáticamente en producción sin scripts remotos ni `eval`.
+- **Motor nativo en Rust (Tauri v2)**: binario ligero (~5 MB) con permisos mínimos en `src-tauri/capabilities/default.json` y CSP estricta aplicada desde `src-tauri/tauri.conf.json` sin `eval` ni scripts remotos.
+- **Servidor local de streaming en Rust**: transmisión por rangos de bytes (`HTTP 206 Partial Content`) en bloques de 64 KB en `127.0.0.1` con token por sesión, lista blanca de extensiones, `canonicalize` y bloqueo de rutas sensibles del SO.
+- **Exportación y transcripción endurecidas**: sin invocaciones de shell, sanitización estricta de filtros FFmpeg y archivos `.ass` (con permisos `0600`), fallback automático CUDA → CPU en Faster-Whisper y archivos temporales seguros.
+- **Calidad automatizada**: `npm run check` ejecuta ESLint, pruebas unitarias en Rust (`cargo test`), comprobación de Python y pruebas de renderizado de todos los componentes React.
 
 ---
 
@@ -155,11 +164,11 @@ FFmpeg realiza la exportación. Cortex detecta automáticamente NVIDIA NVENC cua
 
 | Ruta | Contenido |
 |---|---|
-| `src/` | Interfaz React, reproductor Canvas, línea de tiempo y paneles |
-| `electron/` | Proceso principal, puente IPC (`preload.cjs`) y exportador nativo FFmpeg |
+| `src/` | Interfaz React, reproductor Canvas, línea de tiempo, paneles y puente Tauri (`src/api/`) |
+| `src-tauri/` | Backend nativo en Rust: streaming local, FFmpeg/GPU export, efectos, ffprobe y seguridad |
 | `python/` | Transcripción local (`transcribe.py`) y dependencias de Faster-Whisper |
-| `shared/effects.mjs` | Definiciones compartidas de filtros y transiciones (Canvas + FFmpeg) |
-| `scripts/` | Instaladores nativos (`install-linux.sh`, `install-windows.ps1`) y verificación (`verify.mjs`) |
+| `shared/effects.mjs` | Definiciones de filtros y transiciones para la vista previa Canvas (paridad con `src-tauri/src/effects.rs`) |
+| `scripts/` | Instaladores nativos (`install-linux.sh`, `install-windows.ps1`) y suite de verificación (`verify.mjs`) |
 | `start.sh` / `start.bat` / `start.vbs` | Lanzadores nativos para Linux y Windows |
 
 ---

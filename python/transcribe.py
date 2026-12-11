@@ -83,26 +83,46 @@ def group_words_to_short_chunks(all_words, max_words=4):
     return chunks
 
 
+def cuda_libraries_available():
+    """Comprueba que las librerías CUDA 12 requeridas por CTranslate2 realmente carguen."""
+    import ctypes
+    candidates = ["cublas64_12.dll"] if os.name == "nt" else ["libcublas.so.12"]
+    for lib in candidates:
+        try:
+            ctypes.CDLL(lib)
+            return True
+        except OSError:
+            continue
+    return False
+
+
 def transcribe_with_faster_whisper(audio_array, model_size="base", language="es"):
     from faster_whisper import WhisperModel
     import ctranslate2
 
-    # Aceleración por Hardware GPU NVIDIA (CUDA) con fallback automático a CPU
+    # Aceleración por Hardware GPU NVIDIA (CUDA) solo si CUDA y libcublas están operativos;
+    # si falla al cargar o durante la inferencia, reintenta automáticamente en CPU (int8).
     try:
-        use_cuda = ctranslate2.get_cuda_device_count() > 0
+        use_cuda = ctranslate2.get_cuda_device_count() > 0 and cuda_libraries_available()
     except Exception:
         use_cuda = False
 
-    device = "cuda" if use_cuda else "cpu"
-    compute_type = "float16" if use_cuda else "int8"
-
-    try:
-        model = WhisperModel(model_size, device=device, compute_type=compute_type)
-    except Exception:
-        model = WhisperModel(model_size, device="cpu", compute_type="int8")
-
     lang_param = None if language in ["auto", ""] else language
-    segments, _info = model.transcribe(audio_array, language=lang_param, beam_size=5, word_timestamps=True)
+
+    def run_on_device(device, compute_type):
+        model = WhisperModel(model_size, device=device, compute_type=compute_type)
+        segments_iter, _info = model.transcribe(
+            audio_array, language=lang_param, beam_size=5, word_timestamps=True
+        )
+        return list(segments_iter)
+
+    if use_cuda:
+        try:
+            segments = run_on_device("cuda", "float16")
+        except Exception:
+            segments = run_on_device("cpu", "int8")
+    else:
+        segments = run_on_device("cpu", "int8")
 
     all_extracted_words = []
 
