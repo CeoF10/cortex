@@ -14,7 +14,10 @@ import {
   Palette,
   Sliders,
   Wand2,
-  Layers
+  Layers,
+  Star,
+  FolderOpen,
+  X
 } from 'lucide-react';
 import { FiltersTab, TransitionsTab } from './EffectsTabs';
 import { formatDuration } from '../utils/timeFormat';
@@ -46,7 +49,17 @@ function MediaPanel({
   activeTab,
   setActiveTab,
   mediaPool,
+  kitItems = [],
+  defaultImportDir = null,
+  lastImportDir = null,
+  kitFolderDir = null,
   onImportFiles,
+  onPickDefaultImportDir,
+  onClearDefaultImportDir,
+  onToggleKitItem,
+  onImportToKit,
+  onSyncKitFolder,
+  onRemoveKitItem,
   onAddMediaToTimeline,
   onAddTextToTimeline,
   onDeleteMedia,
@@ -68,16 +81,28 @@ function MediaPanel({
   onChangeTransitionDuration
 }) {
   const [mediaFilter, setMediaFilter] = useState('all');
+  const [mediaSource, setMediaSource] = useState('project'); // 'project' | 'kit'
   const [searchQuery, setSearchQuery] = useState('');
+
+  const kitPathSet = useMemo(() => new Set(kitItems.map((k) => k.path)), [kitItems]);
+
+  const activeMediaList = mediaSource === 'kit' ? kitItems : mediaPool;
 
   const filteredMedia = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return mediaPool.filter((item) => {
+    return activeMediaList.filter((item) => {
       if (mediaFilter !== 'all' && item.type !== mediaFilter) return false;
       if (query && !item.name.toLowerCase().includes(query)) return false;
       return true;
     });
-  }, [mediaPool, mediaFilter, searchQuery]);
+  }, [activeMediaList, mediaFilter, searchQuery]);
+
+  const shortDirName = (dir) => {
+    if (!dir) return null;
+    const clean = dir.replace(/[\\/]+$/, '');
+    const parts = clean.split(/[\\/]/).filter(Boolean);
+    return parts.length > 0 ? parts[parts.length - 1] : clean;
+  };
 
   return (
     <div className="studio-media w-80 h-full bg-[#16161a] border-r border-[#24242c] flex flex-col select-none">
@@ -145,16 +170,125 @@ function MediaPanel({
         </button>
       </div>
 
-      {/* Tab 1: MEDIA POOL */}
+      {/* Tab 1: MEDIA POOL + ★ MI KIT REUTILIZABLE */}
       {activeTab === 'media' && (
         <div className="studio-media-tab flex-1 flex flex-col p-3 overflow-hidden">
-          <button
-            onClick={onImportFiles}
-            className="w-full py-2.5 px-3 bg-[#202028] hover:bg-[#282833] border border-dashed border-[#3c3c4a] hover:border-cyan-500 rounded-xl flex items-center justify-center space-x-2 text-xs font-medium text-gray-200 hover:text-cyan-400 transition-all shadow-sm group mb-3"
-          >
-            <FolderPlus className="w-4 h-4 text-cyan-400 group-hover:scale-110 transition-transform" />
-            <span>Importar</span>
-          </button>
+          {/* Selector Proyecto vs ★ Mi Kit permanente */}
+          <div className="flex items-center space-x-1 mb-2 bg-[#1a1a22] p-1 rounded-lg border border-[#2b2b35]">
+            <button
+              type="button"
+              onClick={() => setMediaSource('project')}
+              className={`flex-1 py-1 text-[11px] font-semibold rounded transition-colors ${
+                mediaSource === 'project'
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                  : 'text-gray-400 hover:text-white border border-transparent'
+              }`}
+            >
+              Proyecto ({mediaPool.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setMediaSource('kit')}
+              className={`flex-1 py-1 text-[11px] font-semibold rounded flex items-center justify-center space-x-1 transition-colors ${
+                mediaSource === 'kit'
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                  : 'text-gray-400 hover:text-amber-200 border border-transparent'
+              }`}
+            >
+              <Star className="w-3 h-3 fill-current" />
+              <span>Mi Kit ({kitItems.length})</span>
+            </button>
+          </div>
+
+          {mediaSource === 'project' ? (
+            <>
+              <div className="flex items-center gap-1.5 mb-2">
+                <button
+                  type="button"
+                  onClick={onImportFiles}
+                  className="flex-1 py-2 px-3 bg-[#202028] hover:bg-[#282833] border border-dashed border-[#3c3c4a] hover:border-cyan-500 rounded-xl flex items-center justify-center space-x-2 text-xs font-medium text-gray-200 hover:text-cyan-400 transition-all shadow-sm group"
+                >
+                  <FolderPlus className="w-4 h-4 text-cyan-400 group-hover:scale-110 transition-transform" />
+                  <span>Importar</span>
+                </button>
+                {onPickDefaultImportDir && (
+                  <button
+                    type="button"
+                    onClick={onPickDefaultImportDir}
+                    title={
+                      defaultImportDir
+                        ? `Carpeta predeterminada fija: ${defaultImportDir} (clic para cambiar)`
+                        : 'Fijar una carpeta predeterminada para abrir siempre ahí al importar'
+                    }
+                    className={`p-2 rounded-xl border transition-colors ${
+                      defaultImportDir
+                        ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/25'
+                        : 'bg-[#202028] border-[#323240] text-gray-400 hover:text-white hover:border-cyan-500/40'
+                    }`}
+                  >
+                    <FolderOpen className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {(defaultImportDir || lastImportDir) && (
+                <div className="flex items-center justify-between text-[10px] px-2 py-1 mb-2 rounded-lg bg-[#181820] border border-[#262632] text-gray-400">
+                  <span
+                    className="truncate flex items-center gap-1"
+                    title={defaultImportDir || lastImportDir}
+                  >
+                    <FolderOpen className="w-3 h-3 text-cyan-400 flex-shrink-0" />
+                    <span className="truncate">
+                      {defaultImportDir
+                        ? `Fija: ${shortDirName(defaultImportDir)}`
+                        : `Última: ${shortDirName(lastImportDir)}`}
+                    </span>
+                  </span>
+                  {defaultImportDir && onClearDefaultImportDir && (
+                    <button
+                      type="button"
+                      onClick={onClearDefaultImportDir}
+                      title="Quitar carpeta fija (volver a recordar última carpeta usada)"
+                      className="ml-1 text-gray-500 hover:text-red-400 flex-shrink-0"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="mb-2 space-y-1.5">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onImportToKit}
+                  className="flex-1 py-2 px-2.5 bg-amber-500/15 hover:bg-amber-500/25 border border-dashed border-amber-500/40 rounded-xl flex items-center justify-center space-x-1.5 text-xs font-semibold text-amber-200 transition-all"
+                >
+                  <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                  <span>Añadir al Kit</span>
+                </button>
+                {onSyncKitFolder && (
+                  <button
+                    type="button"
+                    onClick={onSyncKitFolder}
+                    title={
+                      kitFolderDir
+                        ? `Importar carpeta de recursos (${kitFolderDir})`
+                        : 'Importar toda una carpeta de fondos, logos o audios a Mi Kit'
+                    }
+                    className="py-2 px-2.5 bg-[#202028] hover:bg-[#2a2a36] border border-[#323240] hover:border-amber-400/50 rounded-xl flex items-center space-x-1 text-[11px] font-medium text-gray-300 hover:text-amber-200 transition-colors"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Carpeta</span>
+                  </button>
+                )}
+              </div>
+              <p className="text-[10px] text-gray-400 leading-snug px-0.5">
+                Tus fondos, intros, logos y audios guardados aquí están disponibles en <strong className="text-amber-300">todos</strong> tus proyectos.
+              </p>
+            </div>
+          )}
 
           <div className="flex items-center space-x-1 mb-2 bg-[#1b1b22] p-1 rounded-lg border border-[#2b2b35]">
             <button
@@ -193,13 +327,27 @@ function MediaPanel({
 
           <div className="flex-1 overflow-y-auto pr-1 space-y-2">
             {filteredMedia.length === 0 ? (
-              <div className="col-span-full h-48 flex flex-col items-center justify-center text-center p-4 text-gray-500">
-                <FolderPlus className="w-10 h-10 mb-2 opacity-40 text-cyan-400" />
-                <p className="text-xs">No hay archivos en la biblioteca</p>
-                <p className="text-[10px] text-gray-600 mt-1">Haz clic en Importar para añadir contenido multimedia</p>
+              <div className="col-span-full h-44 flex flex-col items-center justify-center text-center p-4 text-gray-500">
+                {mediaSource === 'kit' ? (
+                  <>
+                    <Star className="w-9 h-9 mb-2 opacity-40 text-amber-400" />
+                    <p className="text-xs text-gray-400">Tu Kit permanente está vacío</p>
+                    <p className="text-[10px] text-gray-500 mt-1">
+                      Añade fondos, fotos, intros o audios fijos aquí o marca la estrella ★ en cualquier archivo del proyecto.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <FolderPlus className="w-10 h-10 mb-2 opacity-40 text-cyan-400" />
+                    <p className="text-xs">No hay archivos en la biblioteca</p>
+                    <p className="text-[10px] text-gray-600 mt-1">Haz clic en Importar para añadir contenido multimedia</p>
+                  </>
+                )}
               </div>
             ) : (
-              filteredMedia.map((item) => (
+              filteredMedia.map((item) => {
+                const isInKit = kitPathSet.has(item.path);
+                return (
                 <div
                   key={item.id}
                   draggable
@@ -212,17 +360,17 @@ function MediaPanel({
                     );
                   }}
                   title={`Arrastra «${item.name}» a la pista que quieras`}
-                  className="group relative bg-[#1c1c23] hover:bg-[#23232c] border border-[#272733] hover:border-cyan-500/50 rounded-lg p-2 flex items-center space-x-3 transition-all cursor-grab active:cursor-grabbing"
+                  className="group relative bg-[#1c1c23] hover:bg-[#23232c] border border-[#272733] hover:border-cyan-500/50 rounded-lg p-2 flex items-center space-x-2.5 transition-all cursor-grab active:cursor-grabbing"
                 >
-                  <div className="w-16 h-12 rounded bg-black/50 overflow-hidden flex-shrink-0 relative flex items-center justify-center border border-white/5">
+                  <div className="w-14 h-11 rounded bg-black/50 overflow-hidden flex-shrink-0 relative flex items-center justify-center border border-white/5">
                     {item.thumbnail ? (
                       <img src={item.thumbnail} alt={item.name} draggable={false} className="w-full h-full object-cover" />
                     ) : item.type === 'image' ? (
                       <img src={item.url} alt={item.name} draggable={false} className="w-full h-full object-cover" />
                     ) : item.type === 'audio' ? (
-                      <Music className="w-6 h-6 text-gray-300 opacity-80" />
+                      <Music className="w-5 h-5 text-gray-300 opacity-80" />
                     ) : (
-                      <Film className="w-6 h-6 text-cyan-400 opacity-80" />
+                      <Film className="w-5 h-5 text-cyan-400 opacity-80" />
                     )}
 
                     {item.duration && (
@@ -241,8 +389,23 @@ function MediaPanel({
                     </p>
                   </div>
 
-                  <div className="flex items-center space-x-1 opacity-80 group-hover:opacity-100">
+                  <div className="flex items-center space-x-0.5 opacity-85 group-hover:opacity-100">
+                    {mediaSource === 'project' && onToggleKitItem && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleKitItem(item)}
+                        title={isInKit ? 'Quitar de Mi Kit permanente' : 'Guardar en Mi Kit permanente (★)'}
+                        className={`p-1.5 rounded-md transition-colors ${
+                          isInKit
+                            ? 'text-amber-400 bg-amber-500/15 hover:bg-amber-500/25'
+                            : 'text-gray-500 hover:text-amber-300 hover:bg-amber-500/10'
+                        }`}
+                      >
+                        <Star className={`w-3.5 h-3.5 ${isInKit ? 'fill-current' : ''}`} />
+                      </button>
+                    )}
                     <button
+                      type="button"
                       onClick={() => onAddMediaToTimeline(item)}
                       title="Añadir a la línea de tiempo (+)"
                       className="p-1.5 rounded-md bg-cyan-500/10 hover:bg-cyan-500 text-cyan-400 hover:text-black transition-colors"
@@ -250,15 +413,17 @@ function MediaPanel({
                       <Plus className="w-3.5 h-3.5" />
                     </button>
                     <button
-                      onClick={() => onDeleteMedia(item.id)}
-                      title="Eliminar de la biblioteca"
+                      type="button"
+                      onClick={() => (mediaSource === 'kit' ? onRemoveKitItem?.(item.id) : onDeleteMedia(item.id))}
+                      title={mediaSource === 'kit' ? 'Quitar de Mi Kit' : 'Eliminar de la biblioteca'}
                       className="p-1.5 rounded-md hover:bg-red-500/20 text-gray-500 hover:text-red-400 transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

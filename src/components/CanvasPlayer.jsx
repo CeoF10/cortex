@@ -1070,7 +1070,7 @@ export default function CanvasPlayer({
         }`}
       >
         <div
-          className={`relative overflow-hidden bg-black flex items-center justify-center ${
+          className={`relative isolate overflow-hidden bg-black flex items-center justify-center ${
             isFullView ? '' : 'rounded shadow-2xl'
           }`}
           style={{
@@ -1090,23 +1090,25 @@ export default function CanvasPlayer({
         >
           <div
             ref={videoLayerRef}
-            className="absolute inset-0 w-full h-full overflow-hidden cursor-pointer"
+            style={{ zIndex: 10 }}
+            className="absolute inset-0 isolate w-full h-full overflow-hidden cursor-pointer"
             onClick={() => setIsPlaying(!isPlaying)}
           />
           <canvas
             ref={activeCanvas}
+            style={{ zIndex: 20 }}
             className="absolute inset-0 w-full h-full block pointer-events-none"
           />
           <canvas
             ref={overlayCanvasRef}
-            style={{ zIndex: 9000 }}
+            style={{ zIndex: 30 }}
             className="absolute inset-0 w-full h-full block pointer-events-none"
           />
 
           {!isPlaying && (
             <div
               onClick={() => setIsPlaying(true)}
-              style={{ zIndex: 9100 }}
+              style={{ zIndex: 40 }}
               className="absolute inset-0 flex items-center justify-center cursor-pointer group"
             >
               <div className="w-14 h-14 rounded-full bg-black/50 backdrop-blur-sm border border-white/15 text-slate-100 flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform">

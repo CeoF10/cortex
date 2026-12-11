@@ -2,6 +2,7 @@ use serde::Serialize;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 use uuid::Uuid;
@@ -9,6 +10,9 @@ use uuid::Uuid;
 use crate::security::{mime_type_from_path, parse_http_range, resolve_allowed_media_file, RangeResult};
 
 const STREAM_BUF_SIZE: usize = 256 * 1024;
+const MAX_NOTIFY_BODY: usize = 64 * 1024;
+
+pub type NotifyCallback = Arc<dyn Fn(serde_json::Value) + Send + Sync>;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,11 +21,13 @@ pub struct MediaServerConfig {
     pub token: String,
 }
 
-/// Inicia un servidor HTTP local (127.0.0.1 en puerto efímero) con token por sesión
-/// que transmite archivos multimedia en chunks de 64 KB con soporte completo de HTTP Range (206).
-/// Garantiza reproducción fluida y búsqueda instantánea en WebKitGTK/GStreamer, WebView2 y WebKit
-/// sin cargar nunca videos completos en RAM.
+/// Inicia el servidor HTTP local (127.0.0.1 en puerto efímero) con token por sesión
+/// para streaming multimedia (HTTP Range 206) y notificaciones locales en vivo (MCP -> UI).
 pub fn start_media_server() -> MediaServerConfig {
+    start_media_server_with_notifier(None)
+}
+
+pub fn start_media_server_with_notifier(on_notify: Option<NotifyCallback>) -> MediaServerConfig {
     let listener = TcpListener::bind("127.0.0.1:0")
         .expect("No se pudo iniciar el servidor local de streaming multimedia");
     let port = listener.local_addr().unwrap().port();
@@ -31,8 +37,9 @@ pub fn start_media_server() -> MediaServerConfig {
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let tok = server_token.clone();
+            let cb = on_notify.clone();
             thread::spawn(move || {
-                let _ = handle_connection(stream, &tok);
+                let _ = handle_connection(stream, &tok, cb);
             });
         }
     });
@@ -62,7 +69,11 @@ fn send_simple(stream: &mut TcpStream, status: &str, body: &[u8]) -> std::io::Re
     Ok(())
 }
 
-fn handle_connection(mut stream: TcpStream, expected_token: &str) -> std::io::Result<()> {
+fn handle_connection(
+    mut stream: TcpStream,
+    expected_token: &str,
+    on_notify: Option<NotifyCallback>,
+) -> std::io::Result<()> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
 
@@ -77,6 +88,8 @@ fn handle_connection(mut stream: TcpStream, expected_token: &str) -> std::io::Re
     let target = parts.next().unwrap_or("");
 
     let mut range_header: Option<String> = None;
+    let mut content_length: usize = 0;
+    let mut auth_bearer: Option<String> = None;
     loop {
         let mut line = String::new();
         let n = reader.read_line(&mut line)?;
@@ -84,8 +97,16 @@ fn handle_connection(mut stream: TcpStream, expected_token: &str) -> std::io::Re
             break;
         }
         if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("range") {
-                range_header = Some(v.trim().to_string());
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("range") {
+                range_header = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("content-length") {
+                content_length = val.parse::<usize>().unwrap_or(0);
+            } else if key.eq_ignore_ascii_case("authorization") {
+                if let Some(tok) = val.strip_prefix("Bearer ").or_else(|| val.strip_prefix("bearer ")) {
+                    auth_bearer = Some(tok.trim().to_string());
+                }
             }
         }
     }
@@ -94,19 +115,10 @@ fn handle_connection(mut stream: TcpStream, expected_token: &str) -> std::io::Re
         return send_simple(&mut stream, "204 No Content", b"");
     }
 
-    let is_head = method.eq_ignore_ascii_case("HEAD");
-    if !method.eq_ignore_ascii_case("GET") && !is_head {
-        return send_simple(&mut stream, "405 Method Not Allowed", b"Method Not Allowed");
-    }
-
     let full_url = format!("http://127.0.0.1{target}");
     let Ok(parsed) = url::Url::parse(&full_url) else {
         return send_simple(&mut stream, "400 Bad Request", b"Bad Request");
     };
-
-    if parsed.path() != "/media" {
-        return send_simple(&mut stream, "404 Not Found", b"Not Found");
-    }
 
     let mut req_token: Option<String> = None;
     let mut req_path: Option<String> = None;
@@ -117,8 +129,38 @@ fn handle_connection(mut stream: TcpStream, expected_token: &str) -> std::io::Re
             req_path = Some(v.into_owned());
         }
     }
+    let effective_token = auth_bearer.as_deref().or(req_token.as_deref());
 
-    if req_token.as_deref() != Some(expected_token) {
+    // Canal local seguro para recarga en vivo cuando Claude/AGY/Codex (MCP) edita un proyecto o la biblioteca
+    if method.eq_ignore_ascii_case("POST") && parsed.path() == "/api/notify" {
+        if effective_token != Some(expected_token) {
+            return send_simple(&mut stream, "403 Forbidden", b"Forbidden");
+        }
+        if content_length > MAX_NOTIFY_BODY {
+            return send_simple(&mut stream, "413 Payload Too Large", b"Payload Too Large");
+        }
+        let mut body = vec![0u8; content_length];
+        if content_length > 0 {
+            reader.read_exact(&mut body)?;
+        }
+        let payload = serde_json::from_slice::<serde_json::Value>(&body)
+            .unwrap_or_else(|_| serde_json::json!({ "kind": "projects" }));
+        if let Some(cb) = on_notify {
+            cb(payload);
+        }
+        return send_simple(&mut stream, "200 OK", br#"{"ok":true}"#);
+    }
+
+    let is_head = method.eq_ignore_ascii_case("HEAD");
+    if !method.eq_ignore_ascii_case("GET") && !is_head {
+        return send_simple(&mut stream, "405 Method Not Allowed", b"Method Not Allowed");
+    }
+
+    if parsed.path() != "/media" {
+        return send_simple(&mut stream, "404 Not Found", b"Not Found");
+    }
+
+    if effective_token != Some(expected_token) {
         return send_simple(&mut stream, "403 Forbidden", b"Forbidden");
     }
 

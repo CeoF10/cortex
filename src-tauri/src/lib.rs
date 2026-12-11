@@ -3,6 +3,7 @@ pub mod ffmpeg_export;
 pub mod media;
 pub mod media_server;
 pub mod security;
+pub mod storage;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -19,8 +20,15 @@ use crate::media::{
     extract_waveform as extract_waveform_impl, handle_media_protocol,
     probe_metadata as probe_metadata_impl, MediaFileDescriptor, MediaMetadata,
 };
-use crate::media_server::{start_media_server, MediaServerConfig};
+use crate::media_server::{start_media_server_with_notifier, MediaServerConfig};
 use crate::security::{hidden_command, resolve_allowed_media_file};
+use crate::storage::{
+    delete_disk_project as delete_disk_project_impl, list_disk_projects as list_disk_projects_impl,
+    load_library as load_library_impl, load_settings as load_settings_impl, remove_bridge_info,
+    save_disk_project as save_disk_project_impl, save_library as save_library_impl,
+    save_settings as save_settings_impl, scan_media_folder as scan_media_folder_impl,
+    write_bridge_info, CortexSettings,
+};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -340,16 +348,66 @@ fn is_window_fullscreen(window: Window) -> bool {
     window.is_fullscreen().unwrap_or(false)
 }
 
+#[tauri::command]
+fn get_settings() -> CortexSettings {
+    load_settings_impl()
+}
+
+#[tauri::command]
+fn save_settings(settings: CortexSettings) -> Result<CortexSettings, String> {
+    save_settings_impl(settings)
+}
+
+#[tauri::command]
+fn get_library() -> Vec<serde_json::Value> {
+    load_library_impl()
+}
+
+#[tauri::command]
+fn save_library(items: Vec<serde_json::Value>) -> Result<Vec<serde_json::Value>, String> {
+    save_library_impl(items)
+}
+
+#[tauri::command]
+async fn scan_media_folder(dir_path: String) -> Vec<MediaFileDescriptor> {
+    tauri::async_runtime::spawn_blocking(move || scan_media_folder_impl(&dir_path))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn list_disk_projects() -> Vec<serde_json::Value> {
+    list_disk_projects_impl()
+}
+
+#[tauri::command]
+fn save_disk_project(project: serde_json::Value) -> Result<(), String> {
+    save_disk_project_impl(&project)
+}
+
+#[tauri::command]
+fn delete_disk_project(project_id: String) -> Result<bool, String> {
+    delete_disk_project_impl(&project_id)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let export_state = Arc::new(ActiveExportState::new());
     let export_state_for_exit = Arc::clone(&export_state);
-    let media_server_cfg = start_media_server();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(export_state)
-        .manage(media_server_cfg)
+        .setup(|app| {
+            let app_handle = app.handle().clone();
+            let notifier = Arc::new(move |payload: serde_json::Value| {
+                let _ = app_handle.emit("cortex:external-update", payload);
+            });
+            let media_server_cfg = start_media_server_with_notifier(Some(notifier));
+            write_bridge_info(&media_server_cfg.base_url, &media_server_cfg.token);
+            app.manage(media_server_cfg);
+            Ok(())
+        })
         .register_asynchronous_uri_scheme_protocol("media", |_ctx, request, responder| {
             std::thread::spawn(move || {
                 responder.respond(handle_media_protocol(request));
@@ -368,7 +426,15 @@ pub fn run() {
             open_in_folder,
             get_media_server_config,
             set_window_fullscreen,
-            is_window_fullscreen
+            is_window_fullscreen,
+            get_settings,
+            save_settings,
+            get_library,
+            save_library,
+            scan_media_folder,
+            list_disk_projects,
+            save_disk_project,
+            delete_disk_project
         ])
         .build(tauri::generate_context!())
         .expect("Error al construir la aplicación Cortex");
@@ -376,6 +442,7 @@ pub fn run() {
     app.run(move |_handle, event| {
         if let tauri::RunEvent::Exit = event {
             export_state_for_exit.cancel();
+            remove_bridge_info();
         }
     });
 }

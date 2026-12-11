@@ -15,6 +15,7 @@ import { FILTER_PRESETS, findPreviousAdjacentClip, isTransitionableClip, DEFAULT
 
 const STORAGE_KEY = 'cortex_projects_v2';
 const LEGACY_STORAGE_KEY = 'capcut_projects_v2';
+const KIT_STORAGE_KEY = 'cortex_kit_v1';
 const HISTORY_LIMIT = 50;
 const HISTORY_COALESCE_MS = 400;
 const SAVE_DEBOUNCE_MS = 600;
@@ -149,6 +150,26 @@ export default function App() {
     { id: 'track_3', name: 'Pista 3', clips: [] }
   ]);
 
+  // Ajustes persistentes (carpeta predeterminada de importación/exportación) y Kit permanente reutilizable
+  const [settings, setSettings] = useState({
+    defaultImportDir: null,
+    lastImportDir: null,
+    lastExportDir: null,
+    kitFolderDir: null
+  });
+  const [kitItems, setKitItems] = useState(() => {
+    try {
+      const raw = localStorage.getItem(KIT_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.map((m) => ({ ...m, url: normalizeMediaUrl(m.url, m.path) }));
+        }
+      }
+    } catch (e) {}
+    return [];
+  });
+
   // Navegación interna del editor
   const [activeTab, setActiveTab] = useState('media');
   const [currentTime, setCurrentTime] = useState(0);
@@ -259,6 +280,9 @@ export default function App() {
   projectsRef.current = projects;
   const [saveState, setSaveState] = useState('saved'); // 'saved' | 'pending' | 'error'
 
+  const currentProjectIdRef = useRef(currentProjectId);
+  currentProjectIdRef.current = currentProjectId;
+
   const persistProjects = useCallback(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(projectsRef.current));
@@ -267,6 +291,117 @@ export default function App() {
       console.error('No se pudo guardar el proyecto:', e);
       setSaveState('error');
     }
+    const api = window.cortexAPI;
+    if (api?.saveDiskProject) {
+      const activeId = currentProjectIdRef.current;
+      const active = activeId ? projectsRef.current.find((p) => p.id === activeId) : null;
+      if (active) {
+        api.saveDiskProject(active).catch(() => {});
+      }
+    }
+  }, []);
+
+  // Cargar ajustes, Mi Kit y proyectos de disco al iniciar + escuchar recarga en vivo desde MCP (Claude/AGY/Codex)
+  useEffect(() => {
+    const api = window.cortexAPI;
+    if (!api) return;
+    let cancelled = false;
+
+    const loadAllFromDisk = async () => {
+      try {
+        if (api.getSettings) {
+          const s = await api.getSettings();
+          if (!cancelled && s) setSettings((prev) => ({ ...prev, ...s }));
+        }
+        if (api.getLibrary) {
+          const lib = await api.getLibrary();
+          if (!cancelled && Array.isArray(lib) && lib.length > 0) {
+            const normalized = lib.map((m) => ({ ...m, url: normalizeMediaUrl(m.url, m.path) }));
+            setKitItems(normalized);
+            try { localStorage.setItem(KIT_STORAGE_KEY, JSON.stringify(normalized)); } catch (e) {}
+          }
+        }
+        if (api.listDiskProjects) {
+          const diskList = await api.listDiskProjects();
+          if (cancelled) return;
+          const byId = new Map();
+          for (const p of projectsRef.current) {
+            byId.set(p.id, p);
+          }
+          for (const raw of diskList) {
+            const sanitized = sanitizeProject(raw);
+            const existing = byId.get(sanitized.id);
+            if (!existing || String(sanitized.updatedAt || '') >= String(existing.updatedAt || '')) {
+              byId.set(sanitized.id, sanitized);
+            }
+          }
+          const merged = Array.from(byId.values()).sort((a, b) =>
+            String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+          );
+          setProjects(merged);
+          // Sincronizar a disco los proyectos locales existentes para que Claude/AGY/Codex (MCP) puedan verlos
+          if (api.saveDiskProject) {
+            const diskIds = new Set(diskList.map((d) => d.id));
+            for (const p of merged) {
+              if (!diskIds.has(p.id)) {
+                api.saveDiskProject(p).catch(() => {});
+              }
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('Error cargando datos locales de Cortex:', err);
+      }
+    };
+
+    loadAllFromDisk();
+
+    let unsubscribe = null;
+    if (api.onExternalUpdate) {
+      unsubscribe = api.onExternalUpdate(async (payload) => {
+        const kind = payload?.kind || 'projects';
+        if ((kind === 'library' || kind === 'all') && api.getLibrary) {
+          const lib = await api.getLibrary().catch(() => null);
+          if (!cancelled && Array.isArray(lib)) {
+            const normalized = lib.map((m) => ({ ...m, url: normalizeMediaUrl(m.url, m.path) }));
+            setKitItems(normalized);
+            try { localStorage.setItem(KIT_STORAGE_KEY, JSON.stringify(normalized)); } catch (e) {}
+          }
+        }
+        if ((kind === 'projects' || kind === 'project' || kind === 'all') && api.listDiskProjects) {
+          const diskList = await api.listDiskProjects().catch(() => null);
+          if (!cancelled && Array.isArray(diskList)) {
+            const sanitizedList = diskList.map(sanitizeProject);
+            setProjects((prev) => {
+              const map = new Map(prev.map((p) => [p.id, p]));
+              sanitizedList.forEach((p) => map.set(p.id, p));
+              return Array.from(map.values()).sort((a, b) =>
+                String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+              );
+            });
+            const activeId = currentProjectIdRef.current;
+            const targetId = payload?.projectId || activeId;
+            if (activeId && targetId === activeId) {
+              const updated = sanitizedList.find((p) => p.id === activeId);
+              if (updated) {
+                setProjectName(updated.name || 'Proyecto');
+                setAspectRatio(updated.aspectRatio || '16:9');
+                setMediaPool(updated.mediaPool || []);
+                if (Array.isArray(updated.tracks) && updated.tracks.length > 0) {
+                  tracksRef.current = updated.tracks;
+                  setTracks(updated.tracks);
+                }
+              }
+            }
+          }
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      if (unsubscribe) unsubscribe();
+    };
   }, []);
 
   const isFirstSaveRef = useRef(true);
@@ -403,6 +538,9 @@ export default function App() {
   // Eliminar proyecto
   const handleDeleteProject = (id) => {
     setProjects(projects.filter((p) => p.id !== id));
+    if (window.cortexAPI?.deleteDiskProject) {
+      window.cortexAPI.deleteDiskProject(id).catch(() => {});
+    }
   };
 
   // Volver a la pantalla de proyectos
@@ -441,12 +579,16 @@ export default function App() {
     return processedFiles;
   }, []);
 
-  // Importar archivos multimedia
+  // Importar archivos multimedia (usa la carpeta predeterminada fija o la última carpeta usada)
   const handleImportFiles = useCallback(async () => {
     if (window.cortexAPI?.openFiles) {
       try {
         const files = await window.cortexAPI.openFiles();
         await addFilesToMediaPool(files);
+        if (window.cortexAPI?.getSettings) {
+          const updated = await window.cortexAPI.getSettings().catch(() => null);
+          if (updated) setSettings((prev) => ({ ...prev, ...updated }));
+        }
       } catch (err) {
         console.error('Error importando archivos:', err);
       }
@@ -463,6 +605,152 @@ export default function App() {
       setMediaPool((prev) => [...prev, mockItem]);
     }
   }, [addFilesToMediaPool]);
+
+  // Fijar o limpiar la carpeta predeterminada de importación
+  const handlePickDefaultImportDir = useCallback(async () => {
+    if (!window.cortexAPI?.pickFolder) return;
+    const chosen = await window.cortexAPI.pickFolder(
+      settings.defaultImportDir || settings.lastImportDir,
+      'Elegir carpeta predeterminada para importar medios'
+    );
+    if (!chosen) return;
+    const next = { ...settings, defaultImportDir: chosen };
+    setSettings(next);
+    if (window.cortexAPI?.saveSettings) {
+      const saved = await window.cortexAPI.saveSettings(next).catch(() => next);
+      if (saved) setSettings(saved);
+    }
+  }, [settings]);
+
+  const handleClearDefaultImportDir = useCallback(async () => {
+    const next = { ...settings, defaultImportDir: null };
+    setSettings(next);
+    if (window.cortexAPI?.saveSettings) {
+      const saved = await window.cortexAPI.saveSettings(next).catch(() => next);
+      if (saved) setSettings(saved);
+    }
+  }, [settings]);
+
+  // Helper para persistir Mi Kit permanente en disco y localStorage
+  const saveKitList = useCallback((updater) => {
+    setKitItems((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      try {
+        localStorage.setItem(KIT_STORAGE_KEY, JSON.stringify(next));
+      } catch (e) {}
+      if (window.cortexAPI?.saveLibrary) {
+        window.cortexAPI.saveLibrary(next).catch(() => {});
+      }
+      return next;
+    });
+  }, []);
+
+  // Guardar o quitar un recurso del proyecto en ★ Mi Kit permanente
+  const handleToggleKitItem = useCallback((item) => {
+    if (!item?.path) return;
+    saveKitList((prev) => {
+      const exists = prev.some((k) => k.path === item.path);
+      if (exists) {
+        return prev.filter((k) => k.path !== item.path);
+      }
+      const kitEntry = {
+        id: 'kit_' + Date.now() + '_' + Math.random().toString(36).substring(7),
+        name: item.name,
+        type: item.type,
+        path: item.path,
+        url: normalizeMediaUrl(item.url, item.path),
+        duration: item.duration || (item.type === 'image' ? 3 : 30),
+        size: item.size || 0,
+        thumbnail: item.thumbnail || null,
+        addedAt: new Date().toISOString()
+      };
+      return [kitEntry, ...prev];
+    });
+  }, [saveKitList]);
+
+  // Importar archivos directamente a ★ Mi Kit permanente
+  const handleImportToKit = useCallback(async () => {
+    if (!window.cortexAPI?.openFiles) return;
+    try {
+      const files = await window.cortexAPI.openFiles(settings.kitFolderDir || settings.defaultImportDir || null);
+      if (!files || files.length === 0) return;
+      const processed = await Promise.all(
+        files.map(async (file) => {
+          const url = normalizeMediaUrl(file.url, file.path);
+          let thumbnail = null;
+          if (file.type === 'video' && window.cortexAPI?.extractThumbnail) {
+            thumbnail = await window.cortexAPI.extractThumbnail(file.path).catch(() => null);
+          } else if (file.type === 'image') {
+            thumbnail = url;
+          }
+          return {
+            id: 'kit_' + Date.now() + '_' + Math.random().toString(36).substring(7),
+            name: file.name,
+            type: file.type,
+            path: file.path,
+            url,
+            duration: file.duration || (file.type === 'image' ? 3 : 30),
+            size: file.size || 0,
+            thumbnail,
+            addedAt: new Date().toISOString()
+          };
+        })
+      );
+      saveKitList((prev) => {
+        const known = new Set(prev.map((m) => m.path));
+        return [...processed.filter((f) => !known.has(f.path)), ...prev];
+      });
+    } catch (err) {
+      console.error('Error añadiendo archivos a Mi Kit:', err);
+    }
+  }, [settings.kitFolderDir, settings.defaultImportDir, saveKitList]);
+
+  // Vincular / escanear una carpeta entera dentro de ★ Mi Kit
+  const handleSyncKitFolder = useCallback(async () => {
+    if (!window.cortexAPI?.pickFolder || !window.cortexAPI?.scanMediaFolder) return;
+    const chosen = await window.cortexAPI.pickFolder(
+      settings.kitFolderDir || settings.defaultImportDir,
+      'Elegir carpeta de recursos para Mi Kit'
+    );
+    if (!chosen) return;
+    const nextSettings = { ...settings, kitFolderDir: chosen };
+    setSettings(nextSettings);
+    if (window.cortexAPI?.saveSettings) {
+      window.cortexAPI.saveSettings(nextSettings).catch(() => {});
+    }
+    const scanned = await window.cortexAPI.scanMediaFolder(chosen).catch(() => []);
+    if (!scanned || scanned.length === 0) return;
+    const processed = await Promise.all(
+      scanned.map(async (file) => {
+        const url = normalizeMediaUrl(file.url, file.path);
+        let thumbnail = null;
+        if (file.type === 'video' && window.cortexAPI?.extractThumbnail) {
+          thumbnail = await window.cortexAPI.extractThumbnail(file.path).catch(() => null);
+        } else if (file.type === 'image') {
+          thumbnail = url;
+        }
+        return {
+          id: 'kit_' + Date.now() + '_' + Math.random().toString(36).substring(7),
+          name: file.name,
+          type: file.type,
+          path: file.path,
+          url,
+          duration: file.duration || (file.type === 'image' ? 3 : 30),
+          size: file.size || 0,
+          thumbnail,
+          addedAt: new Date().toISOString()
+        };
+      })
+    );
+    saveKitList((prev) => {
+      const known = new Set(prev.map((m) => m.path));
+      return [...processed.filter((f) => !known.has(f.path)), ...prev];
+    });
+  }, [settings, saveKitList]);
+
+  const handleRemoveKitItem = useCallback((itemId) => {
+    saveKitList((prev) => prev.filter((k) => k.id !== itemId));
+  }, [saveKitList]);
 
   // Importar arrastrando archivos desde el explorador del sistema
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -1202,7 +1490,17 @@ export default function App() {
           activeTab={activeTab}
           setActiveTab={setActiveTab}
           mediaPool={mediaPool}
+          kitItems={kitItems}
+          defaultImportDir={settings.defaultImportDir}
+          lastImportDir={settings.lastImportDir}
+          kitFolderDir={settings.kitFolderDir}
           onImportFiles={handleImportFiles}
+          onPickDefaultImportDir={handlePickDefaultImportDir}
+          onClearDefaultImportDir={handleClearDefaultImportDir}
+          onToggleKitItem={handleToggleKitItem}
+          onImportToKit={handleImportToKit}
+          onSyncKitFolder={handleSyncKitFolder}
+          onRemoveKitItem={handleRemoveKitItem}
           onAddMediaToTimeline={handleAddMediaToTimeline}
           onAddTextToTimeline={handleAddTextToTimeline}
           onDeleteMedia={handleDeleteMedia}
