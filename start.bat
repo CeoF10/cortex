@@ -4,25 +4,27 @@ set "DIR=%~dp0"
 if "%DIR:~-1%"=="\" set "DIR=%DIR:~0,-1%"
 cd /d "%DIR%"
 
-set "ELECTRON=%DIR%\node_modules\electron\dist\electron.exe"
-
-if not exist "%ELECTRON%" (
-  if not exist "%DIR%\node_modules\electron" (
-    call npm install --no-audit --no-fund >nul 2>&1
-  )
-  node "%DIR%\node_modules\electron\install.js" >nul 2>&1
-)
+set "BIN_RELEASE=%DIR%\src-tauri\target\release\cortex.exe"
+set "BIN_DEBUG=%DIR%\src-tauri\target\debug\cortex.exe"
 
 if not exist "%DIR%\dist\index.html" (
-  if exist "%DIR%\node_modules\.bin\vite.cmd" (
-    call "%DIR%\node_modules\.bin\vite.cmd" build >nul 2>&1
-  )
+  call npm run build >nul 2>&1
 )
 
-if not exist "%ELECTRON%" (
-  echo [Cortex] Error: falta Electron. Ejecuta: powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
-  exit /b 1
+if not exist "%BIN_RELEASE%" if not exist "%BIN_DEBUG%" (
+  cargo build --release --manifest-path "%DIR%\src-tauri\Cargo.toml"
 )
 
-start "" "%ELECTRON%" "%DIR%" %*
+if exist "%BIN_RELEASE%" (
+  start "" "%BIN_RELEASE%" %*
+  exit /b 0
+)
+
+if exist "%BIN_DEBUG%" (
+  start "" "%BIN_DEBUG%" %*
+  exit /b 0
+)
+
+echo [Cortex] Error: no se pudo compilar el binario nativo Rust. Instala Rust (rustup) y ejecuta: npm run build:desktop
+exit /b 1
 endlocal

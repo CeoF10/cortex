@@ -13,6 +13,10 @@ dist/
 dist-electron/
 release/
 
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+
 # Archivos temporales de compilación y runtime
 .vite/
 .vite-temp/

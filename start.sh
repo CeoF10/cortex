@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Lanzador nativo de Cortex para Linux / macOS
+# Lanzador nativo de Cortex (Tauri + Rust) para Linux / macOS
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$DIR"
 
-ELECTRON="$DIR/node_modules/electron/dist/electron"
+BIN_RELEASE="$DIR/src-tauri/target/release/cortex"
+BIN_DEBUG="$DIR/src-tauri/target/debug/cortex"
 
 notify() {
   if command -v notify-send >/dev/null 2>&1; then
@@ -13,22 +14,26 @@ notify() {
   fi
 }
 
-# Reparar dependencias o binario de Electron si faltan
-if [ ! -x "$ELECTRON" ]; then
-  notify "Preparando dependencias, espera un momento…"
-  [ -d "$DIR/node_modules/electron" ] || npm install --no-audit --no-fund >/dev/null 2>&1
-  node "$DIR/node_modules/electron/install.js" >/dev/null 2>&1 || true
+# Compilar interfaz si falta dist/
+if [ ! -f "$DIR/dist/index.html" ]; then
+  notify "Compilando interfaz de Cortex…"
+  npm run build >/dev/null 2>&1
 fi
 
-# Compilar la interfaz si no existe dist/
-if [ ! -f "$DIR/dist/index.html" ] && [ -x "$DIR/node_modules/.bin/vite" ]; then
-  "$DIR/node_modules/.bin/vite" build >/dev/null 2>&1
+# Compilar binario nativo Rust si no existe
+if [ ! -x "$BIN_RELEASE" ] && [ ! -x "$BIN_DEBUG" ]; then
+  if command -v cargo >/dev/null 2>&1; then
+    notify "Compilando motor nativo Rust (primera vez)…"
+    cargo build --release --manifest-path "$DIR/src-tauri/Cargo.toml"
+  else
+    notify "Falta Rust/Cargo. Ejecuta './scripts/install-linux.sh' en $DIR"
+    echo "Error: falta Rust/Cargo. Instala rustup y ejecuta 'npm run build:desktop'." >&2
+    exit 1
+  fi
 fi
 
-if [ ! -x "$ELECTRON" ]; then
-  notify "No se pudo iniciar: falta Electron. Ejecuta './scripts/install-linux.sh' en $DIR"
-  echo "Error: falta Electron. Ejecuta './scripts/install-linux.sh' en $DIR" >&2
-  exit 1
+if [ -x "$BIN_RELEASE" ]; then
+  exec "$BIN_RELEASE" "$@"
+else
+  exec "$BIN_DEBUG" "$@"
 fi
-
-exec "$ELECTRON" "$DIR" "$@"

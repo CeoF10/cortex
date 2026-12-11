@@ -1,0 +1,1236 @@
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use uuid::Uuid;
+
+use crate::effects::{
+    build_ffmpeg_filter_chain, clamp_transition_duration, compute_filter_params, is_adjacent,
+    transition_xfade_name, ClipTransition,
+};
+use crate::media::has_audio_stream;
+use crate::security::{
+    clean_font_name, color_to_ass, escape_ffmpeg_filter_path, hidden_command,
+    resolve_allowed_media_file, sanitize_ass_text,
+};
+
+const MAX_TRACKS: usize = 50;
+const MAX_CLIPS_PER_TRACK: usize = 2000;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuEncoderInfo {
+    pub encoder: String,
+    pub is_gpu: bool,
+    pub name: String,
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum WordEntry {
+    Obj {
+        word: String,
+        start: Option<f64>,
+        #[allow(dead_code)]
+        end: Option<f64>,
+    },
+    Str(String),
+}
+
+impl WordEntry {
+    fn text(&self) -> &str {
+        match self {
+            WordEntry::Obj { word, .. } => word,
+            WordEntry::Str(s) => s,
+        }
+    }
+
+    fn start(&self) -> Option<f64> {
+        match self {
+            WordEntry::Obj { start, .. } => *start,
+            WordEntry::Str(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportClip {
+    pub id: String,
+    pub r#type: String,
+    pub path: Option<String>,
+    pub text: Option<String>,
+    pub words: Option<Vec<WordEntry>>,
+    pub start: Option<f64>,
+    pub duration: Option<f64>,
+    pub offset: Option<f64>,
+    pub scale: Option<f64>,
+    pub pos_x: Option<f64>,
+    pub pos_y: Option<f64>,
+    pub opacity: Option<f64>,
+    pub volume: Option<f64>,
+    pub muted: Option<bool>,
+    pub speed: Option<f64>,
+    pub fade_in: Option<f64>,
+    pub fade_out: Option<f64>,
+    pub anim_in: Option<String>,
+    pub anim_out: Option<String>,
+    pub anim_in_duration: Option<f64>,
+    pub anim_out_duration: Option<f64>,
+    pub position_y: Option<f64>,
+    pub font_size: Option<f64>,
+    pub font_family: Option<String>,
+    pub color: Option<String>,
+    pub highlight_color: Option<String>,
+    pub bg_color: Option<String>,
+    pub stroke_color: Option<String>,
+    pub stroke_width: Option<f64>,
+    pub uppercase: Option<bool>,
+    pub karaoke: Option<bool>,
+    pub is_subtitle: Option<bool>,
+    pub filter_id: Option<String>,
+    pub filter_intensity: Option<f64>,
+    pub brightness: Option<f64>,
+    pub contrast: Option<f64>,
+    pub saturate: Option<f64>,
+    pub hue: Option<f64>,
+    pub blur: Option<f64>,
+    pub vignette: Option<f64>,
+    pub transition: Option<ClipTransition>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportTrack {
+    pub muted: Option<bool>,
+    pub hidden: Option<bool>,
+    pub clips: Option<Vec<ExportClip>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportOptions {
+    pub output_path: String,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub fps: Option<f64>,
+    pub total_duration: Option<f64>,
+    pub tracks: Option<Vec<ExportTrack>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportResult {
+    pub status: String,
+    pub output_path: String,
+}
+
+pub struct ActiveExportState {
+    pub child: Mutex<Option<Child>>,
+    pub cancelled: AtomicBool,
+}
+
+impl ActiveExportState {
+    pub fn new() -> Self {
+        Self {
+            child: Mutex::new(None),
+            cancelled: AtomicBool::new(false),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(mut c) = guard.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+}
+
+static GPU_INFO_CACHE: OnceLock<GpuEncoderInfo> = OnceLock::new();
+
+pub fn detect_gpu_encoder() -> GpuEncoderInfo {
+    GPU_INFO_CACHE
+        .get_or_init(|| {
+            let has_nvenc = hidden_command("ffmpeg")
+                .args(["-hide_banner", "-encoders"])
+                .stdin(Stdio::null())
+                .output()
+                .map(|o| {
+                    o.status.success()
+                        && String::from_utf8_lossy(&o.stdout).contains("h264_nvenc")
+                })
+                .unwrap_or(false);
+
+            if has_nvenc {
+                let probe_ok = hidden_command("ffmpeg")
+                    .args([
+                        "-y",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "color=c=black:s=256x256:d=0.04",
+                        "-c:v",
+                        "h264_nvenc",
+                        "-f",
+                        "null",
+                        "-",
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+
+                if probe_ok {
+                    return GpuEncoderInfo {
+                        encoder: "h264_nvenc".to_string(),
+                        is_gpu: true,
+                        name: "NVIDIA NVENC (GPU Hardware)".to_string(),
+                        args: [
+                            "-c:v",
+                            "h264_nvenc",
+                            "-preset",
+                            "p5",
+                            "-cq",
+                            "18",
+                            "-spatial-aq",
+                            "1",
+                            "-temporal-aq",
+                            "1",
+                            "-rc-lookahead",
+                            "20",
+                            "-profile:v",
+                            "high",
+                            "-b:v",
+                            "0",
+                        ]
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
+                    };
+                }
+            }
+
+            GpuEncoderInfo {
+                encoder: "libx264".to_string(),
+                is_gpu: false,
+                name: "CPU Multithread (libx264)".to_string(),
+                args: ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect(),
+            }
+        })
+        .clone()
+}
+
+fn finite(v: Option<f64>) -> Option<f64> {
+    v.filter(|n| n.is_finite())
+}
+
+fn safe_anim(s: Option<&str>) -> String {
+    match s.unwrap_or("none") {
+        "fade" | "zoom_in" | "zoom_out" | "bounce" | "slide_right" | "slide_left" | "slide_up"
+        | "slide_down" | "spin" | "shake" | "flash" => s.unwrap().to_string(),
+        _ => "none".to_string(),
+    }
+}
+
+fn format_ass_time(seconds: f64) -> String {
+    let safe_sec = if seconds.is_finite() {
+        seconds.max(0.0)
+    } else {
+        0.0
+    };
+    let total_cs = (safe_sec * 100.0).floor() as u64;
+    let cs = total_cs % 100;
+    let total_s = total_cs / 100;
+    let s = total_s % 60;
+    let m = (total_s / 60) % 60;
+    let h = total_s / 3600;
+    format!("{h}:{m:02}:{s:02}.{cs:02}")
+}
+
+#[derive(Clone)]
+struct CleanClip {
+    id: String,
+    clip_type: String,
+    path: Option<PathBuf>,
+    text: String,
+    words: Vec<WordEntry>,
+    start: f64,
+    duration: f64,
+    offset: f64,
+    scale: f64,
+    pos_x: f64,
+    pos_y: f64,
+    opacity: f64,
+    volume: f64,
+    muted: bool,
+    speed: f64,
+    fade_in: f64,
+    fade_out: f64,
+    anim_in: String,
+    anim_out: String,
+    anim_in_duration: f64,
+    anim_out_duration: f64,
+    position_y: f64,
+    font_size: f64,
+    font_family: Option<String>,
+    color: Option<String>,
+    highlight_color: Option<String>,
+    bg_color: Option<String>,
+    stroke_color: Option<String>,
+    stroke_width: f64,
+    uppercase: bool,
+    karaoke: Option<bool>,
+    is_subtitle: bool,
+    filter_id: Option<String>,
+    filter_intensity: Option<f64>,
+    brightness: Option<f64>,
+    contrast: Option<f64>,
+    saturate: Option<f64>,
+    hue: Option<f64>,
+    blur: Option<f64>,
+    vignette: Option<f64>,
+    transition: Option<ClipTransition>,
+    track_index: usize,
+    is_video_audio: bool,
+}
+
+fn sanitize_clip(c: ExportClip, track_index: usize) -> CleanClip {
+    let safe_path = c.path.as_deref().and_then(resolve_allowed_media_file);
+    CleanClip {
+        id: c.id,
+        clip_type: c.r#type,
+        path: safe_path,
+        text: c.text.unwrap_or_default(),
+        words: c.words.unwrap_or_default(),
+        start: finite(c.start).unwrap_or(0.0).max(0.0),
+        duration: finite(c.duration).unwrap_or(0.05).max(0.05),
+        offset: finite(c.offset).unwrap_or(0.0).max(0.0),
+        scale: finite(c.scale).unwrap_or(1.0).clamp(0.01, 20.0),
+        pos_x: finite(c.pos_x).unwrap_or(0.0),
+        pos_y: finite(c.pos_y).unwrap_or(0.0),
+        opacity: finite(c.opacity).unwrap_or(1.0).clamp(0.0, 1.0),
+        volume: finite(c.volume).unwrap_or(1.0).clamp(0.0, 5.0),
+        muted: c.muted.unwrap_or(false),
+        speed: finite(c.speed).unwrap_or(1.0).clamp(0.5, 2.0),
+        fade_in: finite(c.fade_in).unwrap_or(0.0).max(0.0),
+        fade_out: finite(c.fade_out).unwrap_or(0.0).max(0.0),
+        anim_in: safe_anim(c.anim_in.as_deref()),
+        anim_out: safe_anim(c.anim_out.as_deref()),
+        anim_in_duration: finite(c.anim_in_duration).unwrap_or(0.6).max(0.05),
+        anim_out_duration: finite(c.anim_out_duration).unwrap_or(0.6).max(0.05),
+        position_y: finite(c.position_y).unwrap_or(87.0),
+        font_size: finite(c.font_size).unwrap_or(42.0),
+        font_family: c.font_family,
+        color: c.color,
+        highlight_color: c.highlight_color,
+        bg_color: c.bg_color,
+        stroke_color: c.stroke_color,
+        stroke_width: finite(c.stroke_width).unwrap_or(4.0),
+        uppercase: c.uppercase.unwrap_or(false),
+        karaoke: c.karaoke,
+        is_subtitle: c.is_subtitle.unwrap_or(false),
+        filter_id: c.filter_id,
+        filter_intensity: finite(c.filter_intensity),
+        brightness: finite(c.brightness),
+        contrast: finite(c.contrast),
+        saturate: finite(c.saturate),
+        hue: finite(c.hue),
+        blur: finite(c.blur),
+        vignette: finite(c.vignette),
+        transition: c.transition,
+        track_index,
+        is_video_audio: false,
+    }
+}
+
+struct OverlayConfig {
+    filters: Vec<String>,
+    x_expr: String,
+    y_expr: String,
+    start: f64,
+    end: f64,
+}
+
+fn build_visual_overlay_config(clip: &CleanClip, width: u32, height: u32, relative: bool) -> OverlayConfig {
+    let start = if relative { 0.0 } else { clip.start };
+    let dur = clip.duration;
+    let end = start + dur;
+    let in_dur = clip.anim_in_duration.min(dur / 2.0).max(0.05);
+    let out_dur = clip.anim_out_duration.min(dur / 2.0).max(0.05);
+
+    let in_alpha = matches!(
+        clip.anim_in.as_str(),
+        "fade" | "zoom_in" | "zoom_out" | "bounce" | "flash"
+    );
+    let out_alpha = matches!(
+        clip.anim_out.as_str(),
+        "fade" | "zoom_in" | "zoom_out" | "bounce"
+    );
+
+    let mut filters = Vec::new();
+    if clip.opacity < 0.999 || in_alpha || out_alpha {
+        filters.push("format=rgba".to_string());
+        if clip.opacity < 0.999 {
+            filters.push(format!("colorchannelmixer=aa={:.2}", clip.opacity));
+        }
+        if in_alpha {
+            filters.push(format!("fade=t=in:st=0:d={in_dur:.3}:alpha=1"));
+        }
+        if out_alpha {
+            let fade_out_start = (dur - out_dur).max(0.0);
+            filters.push(format!(
+                "fade=t=out:st={fade_out_start:.3}:d={out_dur:.3}:alpha=1"
+            ));
+        }
+    }
+
+    let mut x_expr = format!("(W-w)/2+({}*{}/100)", clip.pos_x, width);
+    let mut y_expr = format!("(H-h)/2+({}*{}/100)", clip.pos_y, height);
+
+    let in_prog = format!("min(1,max(0,(t-{start:.3})/{in_dur:.3}))");
+    let in_factor = format!("(1-{in_prog})*(1-{in_prog})*(1-{in_prog})");
+
+    let out_prog = format!("min(1,max(0,({end:.3}-t)/{out_dur:.3}))");
+    let out_factor = format!("(1-{out_prog})*(1-{out_prog})*(1-{out_prog})");
+
+    match clip.anim_in.as_str() {
+        "slide_up" => y_expr.push_str(&format!("+({in_factor}*H)")),
+        "slide_down" => y_expr.push_str(&format!("-({in_factor}*H)")),
+        "slide_left" => x_expr.push_str(&format!("+({in_factor}*W)")),
+        "slide_right" => x_expr.push_str(&format!("-({in_factor}*W)")),
+        _ => {}
+    }
+    match clip.anim_out.as_str() {
+        "slide_up" => y_expr.push_str(&format!("-({out_factor}*H)")),
+        "slide_down" => y_expr.push_str(&format!("+({out_factor}*H)")),
+        "slide_left" => x_expr.push_str(&format!("-({out_factor}*W)")),
+        "slide_right" => x_expr.push_str(&format!("+({out_factor}*W)")),
+        _ => {}
+    }
+
+    OverlayConfig {
+        filters,
+        x_expr,
+        y_expr,
+        start,
+        end,
+    }
+}
+
+fn build_ass_content(text_clips: &[CleanClip], width: u32, height: u32) -> String {
+    let scale_factor = height as f64 / 1080.0;
+    let mut styles_section = String::new();
+    let mut events_section = String::new();
+
+    for (idx, t) in text_clips.iter().enumerate() {
+        let style_name = format!("SubStyle_{idx}");
+        let font_name = clean_font_name(t.font_family.as_deref());
+        let font_size = (t.font_size * scale_factor).round().clamp(8.0, 300.0) as i32;
+        let base_color = color_to_ass(t.color.as_deref().or(Some("#FFFFFF")), 0);
+        let stroke_color = color_to_ass(t.stroke_color.as_deref().or(Some("#000000")), 0);
+        let stroke_w = (t.stroke_width * scale_factor).clamp(0.0, 40.0);
+        let has_box = matches!(t.bg_color.as_deref(), Some(b) if !b.is_empty() && b != "transparent");
+        let back_color = if has_box {
+            color_to_ass(t.bg_color.as_deref(), 64)
+        } else {
+            "&H80000000".to_string()
+        };
+        let border_style = if has_box { 3 } else { 1 };
+        let outline_val = if has_box {
+            (12.0 * scale_factor).round()
+        } else {
+            stroke_w
+        };
+        let shadow_val = if has_box {
+            0.0
+        } else {
+            (1.5 * scale_factor).round()
+        };
+
+        styles_section.push_str(&format!(
+            "Style: {style_name},{font_name},{font_size},{base_color},&H000000FF,{stroke_color},{back_color},-1,0,0,0,100,100,0,0,{border_style},{outline_val},{shadow_val},5,0,0,0,1\n"
+        ));
+
+        let pos_x = (width as f64 / 2.0).round() as i32;
+        let pos_y = (height as f64 * (t.position_y / 100.0)).round() as i32;
+
+        let raw_words: Vec<String> = if !t.words.is_empty() {
+            t.words
+                .iter()
+                .map(|w| sanitize_ass_text(w.text(), false))
+                .collect()
+        } else {
+            sanitize_ass_text(&t.text, false)
+                .split_whitespace()
+                .map(|s| s.to_string())
+                .collect()
+        };
+
+        let words: Vec<String> = if t.uppercase {
+            raw_words.into_iter().map(|w| w.to_uppercase()).collect()
+        } else {
+            raw_words
+        };
+
+        let use_karaoke = t.karaoke.unwrap_or(t.is_subtitle) && !words.is_empty();
+        let in_dur = (t.duration / 2.0).min(t.anim_in_duration);
+        let out_dur = (t.duration / 2.0).min(t.anim_out_duration);
+
+        if use_karaoke {
+            let active_color = color_to_ass(t.highlight_color.as_deref().or(Some("#00E5FF")), 0);
+            let clip_start = t.start;
+            let clip_end = t.start + t.duration;
+
+            for i in 0..words.len() {
+                let (w_start, w_end) = if t.words.len() == words.len() {
+                    let ws = if i == 0 {
+                        clip_start
+                    } else {
+                        t.words[i].start().unwrap_or(clip_start).max(clip_start)
+                    };
+                    let we = if i == words.len() - 1 {
+                        clip_end
+                    } else {
+                        t.words[i + 1]
+                            .start()
+                            .unwrap_or(clip_end)
+                            .min(clip_end)
+                            .max(ws + 0.05)
+                    };
+                    (ws, we)
+                } else {
+                    let step = t.duration / words.len() as f64;
+                    (clip_start + i as f64 * step, clip_start + (i + 1) as f64 * step)
+                };
+
+                let word_dur = (w_end - w_start).max(0.05);
+                let mut pos_tag = format!("{{\\an5\\pos({pos_x},{pos_y})}}");
+
+                if i == 0 && t.anim_in != "none" {
+                    let in_ms = (word_dur.min(in_dur) * 1000.0).round() as i64;
+                    let half_ms = ((in_ms as f64) * 0.6).round() as i64;
+                    pos_tag = match t.anim_in.as_str() {
+                        "fade" => format!("{{\\an5\\pos({pos_x},{pos_y})\\fad({in_ms},0)}}"),
+                        "bounce" | "zoom_in" => format!(
+                            "{{\\an5\\pos({pos_x},{pos_y})\\t(0,{in_ms},\\fscx100\\fscy100)\\fscx35\\fscy35\\fad({half_ms},0)}}"
+                        ),
+                        "zoom_out" => format!(
+                            "{{\\an5\\pos({pos_x},{pos_y})\\t(0,{in_ms},\\fscx100\\fscy100)\\fscx170\\fscy170\\fad({half_ms},0)}}"
+                        ),
+                        "slide_up" => format!(
+                            "{{\\an5\\move({pos_x},{},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                            pos_y + 100
+                        ),
+                        "slide_down" => format!(
+                            "{{\\an5\\move({pos_x},{},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                            pos_y - 100
+                        ),
+                        "slide_left" => format!(
+                            "{{\\an5\\move({},{pos_y},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                            pos_x + 150
+                        ),
+                        "slide_right" => format!(
+                            "{{\\an5\\move({},{pos_y},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                            pos_x - 150
+                        ),
+                        "spin" => format!(
+                            "{{\\an5\\pos({pos_x},{pos_y})\\t(0,{in_ms},\\frz0\\fscx100\\fscy100)\\frz-180\\fscx35\\fscy35\\fad({in_ms},0)}}"
+                        ),
+                        "flash" => format!(
+                            "{{\\an5\\pos({pos_x},{pos_y})\\fad({},0)}}",
+                            ((in_ms as f64) * 0.5).round() as i64
+                        ),
+                        _ => pos_tag,
+                    };
+                } else if i == words.len() - 1 && t.anim_out != "none" {
+                    let out_ms = (word_dur.min(out_dur) * 1000.0).round() as i64;
+                    let end_ms = (word_dur * 1000.0).round() as i64;
+                    let start_out_ms = ((word_dur - word_dur.min(out_dur)).max(0.0) * 1000.0).round() as i64;
+                    pos_tag = match t.anim_out.as_str() {
+                        "fade" => format!("{{\\an5\\pos({pos_x},{pos_y})\\fad(0,{out_ms})}}"),
+                        "zoom_in" => format!(
+                            "{{\\an5\\pos({pos_x},{pos_y})\\t({start_out_ms},{end_ms},\\fscx160\\fscy160)\\fad(0,{out_ms})}}"
+                        ),
+                        "zoom_out" => format!(
+                            "{{\\an5\\pos({pos_x},{pos_y})\\t({start_out_ms},{end_ms},\\fscx30\\fscy30)\\fad(0,{out_ms})}}"
+                        ),
+                        "slide_up" => format!(
+                            "{{\\an5\\move({pos_x},{pos_y},{pos_x},{},{start_out_ms},{end_ms})\\fad(0,{out_ms})}}",
+                            pos_y - 100
+                        ),
+                        "slide_down" => format!(
+                            "{{\\an5\\move({pos_x},{pos_y},{pos_x},{},{start_out_ms},{end_ms})\\fad(0,{out_ms})}}",
+                            pos_y + 100
+                        ),
+                        "slide_left" => format!(
+                            "{{\\an5\\move({pos_x},{pos_y},{},{pos_y},{start_out_ms},{end_ms})\\fad(0,{out_ms})}}",
+                            pos_x - 150
+                        ),
+                        "slide_right" => format!(
+                            "{{\\an5\\move({pos_x},{pos_y},{},{pos_y},{start_out_ms},{end_ms})\\fad(0,{out_ms})}}",
+                            pos_x + 150
+                        ),
+                        _ => pos_tag,
+                    };
+                }
+
+                let line: Vec<String> = words
+                    .iter()
+                    .enumerate()
+                    .map(|(w_idx, w)| {
+                        if w_idx == i {
+                            format!("{{\\c{active_color}\\blur4}}{w}{{\\c{base_color}\\blur0}}")
+                        } else {
+                            w.clone()
+                        }
+                    })
+                    .collect();
+
+                events_section.push_str(&format!(
+                    "Dialogue: 0,{},{},{style_name},,0,0,0,,{}{}\n",
+                    format_ass_time(w_start),
+                    format_ass_time(w_end),
+                    pos_tag,
+                    line.join(" ")
+                ));
+            }
+        } else {
+            let in_ms = (in_dur * 1000.0).round() as i64;
+            let out_ms = (out_dur * 1000.0).round() as i64;
+            let half_ms = ((in_ms as f64) * 0.6).round() as i64;
+            let tag = match (t.anim_in.as_str(), t.anim_out.as_str()) {
+                ("fade", "fade") => format!("{{\\an5\\pos({pos_x},{pos_y})\\fad({in_ms},{out_ms})}}"),
+                ("fade", _) => format!("{{\\an5\\pos({pos_x},{pos_y})\\fad({in_ms},0)}}"),
+                (_, "fade") => format!("{{\\an5\\pos({pos_x},{pos_y})\\fad(0,{out_ms})}}"),
+                ("slide_up", _) => format!(
+                    "{{\\an5\\move({pos_x},{},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                    pos_y + 100
+                ),
+                ("slide_down", _) => format!(
+                    "{{\\an5\\move({pos_x},{},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                    pos_y - 100
+                ),
+                ("slide_left", _) => format!(
+                    "{{\\an5\\move({},{pos_y},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                    pos_x + 150
+                ),
+                ("slide_right", _) => format!(
+                    "{{\\an5\\move({},{pos_y},{pos_x},{pos_y},0,{in_ms})\\fad({in_ms},0)}}",
+                    pos_x - 150
+                ),
+                ("bounce" | "zoom_in", _) => format!(
+                    "{{\\an5\\pos({pos_x},{pos_y})\\t(0,{in_ms},\\fscx100\\fscy100)\\fscx35\\fscy35\\fad({half_ms},0)}}"
+                ),
+                ("zoom_out", _) => format!(
+                    "{{\\an5\\pos({pos_x},{pos_y})\\t(0,{in_ms},\\fscx100\\fscy100)\\fscx170\\fscy170\\fad({half_ms},0)}}"
+                ),
+                ("spin", _) => format!(
+                    "{{\\an5\\pos({pos_x},{pos_y})\\t(0,{in_ms},\\frz0\\fscx100\\fscy100)\\frz-180\\fscx35\\fscy35\\fad({in_ms},0)}}"
+                ),
+                _ => format!("{{\\an5\\pos({pos_x},{pos_y})}}"),
+            };
+
+            let display = if t.uppercase {
+                t.text.to_uppercase()
+            } else {
+                t.text.clone()
+            };
+            let clean_text = sanitize_ass_text(&display, true);
+            events_section.push_str(&format!(
+                "Dialogue: 0,{},{},{style_name},,0,0,0,,{tag}{clean_text}\n",
+                format_ass_time(t.start),
+                format_ass_time(t.start + t.duration)
+            ));
+        }
+    }
+
+    format!(
+        "[Script Info]\nTitle: Cortex Export\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n{styles_section}\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n{events_section}"
+    )
+}
+
+fn write_temp_ass(content: &str) -> Result<PathBuf, String> {
+    let temp_path = std::env::temp_dir().join(format!("cortex_subs_{}.ass", Uuid::new_v4().simple()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts
+        .open(&temp_path)
+        .map_err(|e| format!("No se pudo crear el archivo temporal de subtítulos: {e}"))?;
+    f.write_all(content.as_bytes())
+        .map_err(|e| format!("No se pudo escribir los subtítulos temporales: {e}"))?;
+    Ok(temp_path)
+}
+
+fn parse_ffmpeg_time(line: &str) -> Option<f64> {
+    let idx = line.find("time=")?;
+    let rest = &line[idx + 5..];
+    let token = rest.split_whitespace().next()?;
+    let parts: Vec<&str> = token.split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let h = parts[0].parse::<f64>().ok()?;
+    let m = parts[1].parse::<f64>().ok()?;
+    let s = parts[2].parse::<f64>().ok()?;
+    Some(h * 3600.0 + m * 60.0 + s)
+}
+
+#[derive(Clone)]
+struct TransitionEntry {
+    to_id: String,
+    duration: f64,
+    xfade: &'static str,
+}
+
+struct VisualUnit {
+    clips: Vec<CleanClip>,
+    unit_type: String,
+    track_index: usize,
+}
+
+pub fn export_project_natively<F>(
+    options: ExportOptions,
+    state: Arc<ActiveExportState>,
+    on_progress: F,
+) -> Result<ExportResult, String>
+where
+    F: Fn(u32) + Send + Sync + 'static,
+{
+    let output_path = options.output_path.trim().to_string();
+    if output_path.is_empty()
+        || output_path.contains('\0')
+        || !Path::new(&output_path).is_absolute()
+        || !output_path.to_ascii_lowercase().ends_with(".mp4")
+    {
+        return Err("Ruta de exportación no válida (debe ser un archivo .mp4 absoluto).".to_string());
+    }
+    let parent = Path::new(&output_path)
+        .parent()
+        .ok_or_else(|| "La carpeta de destino no existe.".to_string())?;
+    if !parent.is_dir() {
+        return Err("La carpeta de destino no existe.".to_string());
+    }
+
+    let even = |v: Option<f64>, d: f64| -> u32 {
+        let raw = finite(v).unwrap_or(d);
+        let rounded = (raw / 2.0).round() * 2.0;
+        rounded.clamp(16.0, 8192.0) as u32
+    };
+    let width = even(options.width, 1920.0);
+    let height = even(options.height, 1080.0);
+    let fps = finite(options.fps).unwrap_or(30.0).round().clamp(1.0, 120.0) as u32;
+    let safe_total_duration = finite(options.total_duration)
+        .unwrap_or(10.0)
+        .clamp(0.1, 43200.0);
+
+    let raw_tracks = options.tracks.unwrap_or_default();
+    let mut visual_video_clips: Vec<CleanClip> = Vec::new();
+    let mut visual_image_clips: Vec<CleanClip> = Vec::new();
+    let mut eligible_audio_clips: Vec<CleanClip> = Vec::new();
+    let mut text_clips: Vec<CleanClip> = Vec::new();
+    let mut sanitized_tracks: Vec<(bool, Vec<CleanClip>)> = Vec::new();
+
+    for (t_idx, track) in raw_tracks.into_iter().take(MAX_TRACKS).enumerate() {
+        let is_muted = track.muted.unwrap_or(false);
+        let is_hidden = track.hidden.unwrap_or(false);
+        let mut track_clips = Vec::new();
+
+        for raw_clip in track.clips.unwrap_or_default().into_iter().take(MAX_CLIPS_PER_TRACK) {
+            let clip = sanitize_clip(raw_clip, t_idx);
+            match clip.clip_type.as_str() {
+                "video" => {
+                    if let Some(ref p) = clip.path {
+                        if !is_hidden {
+                            visual_video_clips.push(clip.clone());
+                        }
+                        if !is_muted && !clip.muted && clip.volume > 0.005 && has_audio_stream(p) {
+                            let mut ac = clip.clone();
+                            ac.is_video_audio = true;
+                            eligible_audio_clips.push(ac);
+                        }
+                    }
+                }
+                "image" => {
+                    if clip.path.is_some() && !is_hidden {
+                        visual_image_clips.push(clip.clone());
+                    }
+                }
+                "audio" => {
+                    if clip.path.is_some() && !is_muted && !clip.muted && clip.volume > 0.005 {
+                        eligible_audio_clips.push(clip.clone());
+                    }
+                }
+                "text" => {
+                    if !is_hidden && !clip.text.trim().is_empty() {
+                        text_clips.push(clip.clone());
+                    }
+                }
+                _ => {}
+            }
+            track_clips.push(clip);
+        }
+        sanitized_tracks.push((is_hidden, track_clips));
+    }
+
+    // Subtítulos ASS temporales
+    let mut temp_ass_path: Option<PathBuf> = None;
+    if !text_clips.is_empty() {
+        text_clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let ass_content = build_ass_content(&text_clips, width, height);
+        temp_ass_path = Some(write_temp_ass(&ass_content)?);
+    }
+
+    // Asegurar limpieza del archivo ASS al terminar (éxito, error o cancelación)
+    struct AssGuard(Option<PathBuf>);
+    impl Drop for AssGuard {
+        fn drop(&mut self) {
+            if let Some(ref p) = self.0 {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+    let _ass_guard = AssGuard(temp_ass_path.clone());
+
+    let mut inputs: Vec<String> = vec![
+        "-f".to_string(),
+        "lavfi".to_string(),
+        "-i".to_string(),
+        format!("color=c=black:s={width}x{height}:r={fps}:d={safe_total_duration}"),
+    ];
+    let mut filter_parts: Vec<String> = Vec::new();
+    let mut current_video_out = "0:v".to_string();
+
+    let mut input_index: usize = 1;
+    let mut clip_input_map: HashMap<String, usize> = HashMap::new();
+    let mut audio_entries: Vec<(usize, CleanClip)> = Vec::new();
+
+    for v in &visual_video_clips {
+        if let Some(ref p) = v.path {
+            inputs.push("-i".to_string());
+            inputs.push(p.to_string_lossy().to_string());
+            clip_input_map.insert(v.id.clone(), input_index);
+            input_index += 1;
+        }
+    }
+    for img in &visual_image_clips {
+        if let Some(ref p) = img.path {
+            inputs.push("-loop".to_string());
+            inputs.push("1".to_string());
+            inputs.push("-i".to_string());
+            inputs.push(p.to_string_lossy().to_string());
+            clip_input_map.insert(img.id.clone(), input_index);
+            input_index += 1;
+        }
+    }
+    for a in &eligible_audio_clips {
+        if a.is_video_audio {
+            if let Some(&existing) = clip_input_map.get(&a.id) {
+                audio_entries.push((existing, a.clone()));
+                continue;
+            }
+        }
+        if let Some(ref p) = a.path {
+            inputs.push("-i".to_string());
+            inputs.push(p.to_string_lossy().to_string());
+            audio_entries.push((input_index, a.clone()));
+            clip_input_map.insert(a.id.clone(), input_index);
+            input_index += 1;
+        }
+    }
+
+    // Transiciones entre clips visuales adyacentes
+    let blur_scale = (width.min(height) as f64) / 1080.0;
+    let mut visual_clips = visual_video_clips;
+    visual_clips.extend(visual_image_clips);
+    let visual_by_id: HashMap<String, CleanClip> = visual_clips
+        .iter()
+        .map(|c| (c.id.clone(), c.clone()))
+        .collect();
+
+    let mut transition_in: HashMap<String, TransitionEntry> = HashMap::new();
+    let mut transition_out: HashMap<String, TransitionEntry> = HashMap::new();
+
+    for (is_hidden, clips) in &sanitized_tracks {
+        if *is_hidden {
+            continue;
+        }
+        let mut eligible: Vec<&CleanClip> = clips
+            .iter()
+            .filter(|c| visual_by_id.contains_key(&c.id))
+            .collect();
+        eligible.sort_by(|a, b| a.start.total_cmp(&b.start));
+
+        for i in 1..eligible.len() {
+            let prev = eligible[i - 1];
+            let curr = eligible[i];
+            let Some(ref tr) = curr.transition else {
+                continue;
+            };
+            let Some(xfade) = transition_xfade_name(&tr.r#type) else {
+                continue;
+            };
+            if !is_adjacent(prev.start + prev.duration, curr.start) {
+                continue;
+            }
+            let dur = clamp_transition_duration(tr.duration, prev.duration, curr.duration);
+            let entry = TransitionEntry {
+                to_id: curr.id.clone(),
+                duration: dur,
+                xfade,
+            };
+            transition_in.insert(curr.id.clone(), entry.clone());
+            transition_out.insert(prev.id.clone(), entry);
+        }
+    }
+
+    let mut units: Vec<VisualUnit> = Vec::new();
+    let mut chained: HashSet<String> = HashSet::new();
+
+    for clip in &visual_clips {
+        if chained.contains(&clip.id) || transition_in.contains_key(&clip.id) {
+            continue;
+        }
+        if !transition_out.contains_key(&clip.id) {
+            units.push(VisualUnit {
+                clips: vec![clip.clone()],
+                unit_type: clip.clip_type.clone(),
+                track_index: clip.track_index,
+            });
+            continue;
+        }
+        let mut chain = vec![clip.clone()];
+        let mut cur_id = clip.id.clone();
+        while let Some(tr) = transition_out.get(&cur_id) {
+            let Some(next_clip) = visual_by_id.get(&tr.to_id) else {
+                break;
+            };
+            if chained.contains(&next_clip.id) {
+                break;
+            }
+            cur_id = next_clip.id.clone();
+            chain.push(next_clip.clone());
+        }
+        for c in &chain {
+            chained.insert(c.id.clone());
+        }
+        units.push(VisualUnit {
+            clips: chain,
+            unit_type: clip.clip_type.clone(),
+            track_index: clip.track_index,
+        });
+    }
+
+    units.sort_by(|a, b| {
+        if a.unit_type == "video" && b.unit_type == "image" {
+            std::cmp::Ordering::Less
+        } else if a.unit_type == "image" && b.unit_type == "video" {
+            std::cmp::Ordering::Greater
+        } else {
+            a.track_index.cmp(&b.track_index)
+        }
+    });
+
+    let build_clip_stream =
+        |clip: &CleanClip, tag: &str, relative: bool, parts: &mut Vec<String>| -> OverlayConfig {
+            let idx = *clip_input_map.get(&clip.id).unwrap_or(&0);
+            let cfg = build_visual_overlay_config(clip, width, height, relative);
+            let mut f: Vec<String> = Vec::new();
+
+            if clip.clip_type == "video" {
+                f.push(format!("trim=start={}:duration={}", clip.offset, clip.duration));
+            } else {
+                f.push(format!("trim=duration={}", clip.duration));
+            }
+            f.push("setpts=PTS-STARTPTS".to_string());
+            f.push(format!("fps={fps}"));
+
+            if clip.clip_type == "video" && (clip.scale - 1.0).abs() < 0.0001 {
+                f.push(format!("scale={width}:{height}:force_original_aspect_ratio=decrease"));
+            } else {
+                f.push(format!("scale='min({width},iw)*{}':-1", clip.scale));
+            }
+
+            f.push("format=rgba".to_string());
+            let fp = compute_filter_params(
+                clip.filter_id.as_deref(),
+                clip.filter_intensity,
+                clip.brightness,
+                clip.contrast,
+                clip.saturate,
+                clip.hue,
+                clip.blur,
+                clip.vignette,
+            );
+            f.extend(build_ffmpeg_filter_chain(fp, blur_scale));
+            f.extend(cfg.filters.iter().cloned());
+
+            parts.push(format!("[{idx}:v]{}[{tag}]", f.join(",")));
+            cfg
+        };
+
+    for (u, unit) in units.iter().enumerate() {
+        let out_tag = format!("vis_stage_{u}");
+        if unit.clips.len() == 1 {
+            let clip = &unit.clips[0];
+            let clip_tag = format!("vis_clip_{u}");
+            let shifted_tag = format!("vis_shift_{u}");
+            let cfg = build_clip_stream(clip, &clip_tag, false, &mut filter_parts);
+            filter_parts.push(format!("[{clip_tag}]setpts=PTS+{:.3}/TB[{shifted_tag}]", cfg.start));
+            filter_parts.push(format!(
+                "[{current_video_out}][{shifted_tag}]overlay=x='{}':y='{}':eof_action=pass:enable='between(t,{},{})'[{out_tag}]",
+                cfg.x_expr, cfg.y_expr, cfg.start, cfg.end
+            ));
+            current_video_out = out_tag;
+            continue;
+        }
+
+        let mut full_tags = Vec::new();
+        let mut lengths = Vec::new();
+        for (i, clip) in unit.clips.iter().enumerate() {
+            let clip_tag = format!("vis_c{u}_{i}");
+            let base_tag = format!("vis_base{u}_{i}");
+            let full_tag = format!("vis_full{u}_{i}");
+            let cfg = build_clip_stream(clip, &clip_tag, true, &mut filter_parts);
+            let pre = transition_in.get(&clip.id).map(|t| t.duration / 2.0).unwrap_or(0.0);
+            let post = transition_out.get(&clip.id).map(|t| t.duration / 2.0).unwrap_or(0.0);
+
+            filter_parts.push(format!(
+                "color=c=black@0.0:s={width}x{height}:r={fps}:d={:.3},format=rgba[{base_tag}]",
+                clip.duration
+            ));
+            let pad = if pre > 0.0 || post > 0.0 {
+                format!(",tpad=start_duration={pre:.3}:start_mode=clone:stop_duration={post:.3}:stop_mode=clone")
+            } else {
+                String::new()
+            };
+            filter_parts.push(format!(
+                "[{base_tag}][{clip_tag}]overlay=x='{}':y='{}':eof_action=pass:format=rgb,format=rgba{pad},settb=AVTB[{full_tag}]",
+                cfg.x_expr, cfg.y_expr
+            ));
+            full_tags.push(full_tag);
+            lengths.push(pre + clip.duration + post);
+        }
+
+        let mut acc_tag = full_tags[0].clone();
+        let mut acc_len = lengths[0];
+        for i in 1..full_tags.len() {
+            if let Some(tr) = transition_in.get(&unit.clips[i].id) {
+                let xf_tag = format!("vis_xf{u}_{i}");
+                let offset = (acc_len - tr.duration).max(0.0);
+                filter_parts.push(format!(
+                    "[{acc_tag}][{}]xfade=transition={}:duration={:.3}:offset={offset:.3}[{xf_tag}]",
+                    full_tags[i], tr.xfade, tr.duration
+                ));
+                acc_tag = xf_tag;
+                acc_len = acc_len + lengths[i] - tr.duration;
+            }
+        }
+
+        let chain_start = unit.clips[0].start;
+        let last = unit.clips.last().unwrap();
+        let chain_end = last.start + last.duration;
+        let shifted_tag = format!("vis_chain{u}");
+        filter_parts.push(format!("[{acc_tag}]setpts=PTS-STARTPTS+{chain_start:.3}/TB[{shifted_tag}]"));
+        filter_parts.push(format!(
+            "[{current_video_out}][{shifted_tag}]overlay=x=0:y=0:eof_action=pass:enable='between(t,{chain_start},{chain_end})'[{out_tag}]"
+        ));
+        current_video_out = out_tag;
+    }
+
+    if let Some(ref ass_path) = temp_ass_path {
+        let sub_tag = "v_with_subs".to_string();
+        let escaped = escape_ffmpeg_filter_path(&ass_path.to_string_lossy());
+        filter_parts.push(format!("[{current_video_out}]ass='{escaped}'[{sub_tag}]"));
+        current_video_out = sub_tag;
+    }
+
+    // Audio mix
+    let mut audio_tags = Vec::new();
+    for (idx, (input_idx, clip)) in audio_entries.iter().enumerate() {
+        let a_tag = format!("a_track_{idx}");
+        let delay_ms = (clip.start * 1000.0).round() as i64;
+        let mut af = vec![
+            format!("atrim=start={}:duration={}", clip.offset, clip.duration),
+            "asetpts=PTS-STARTPTS".to_string(),
+        ];
+        if (clip.volume - 1.0).abs() > 0.001 {
+            af.push(format!("volume={:.2}", clip.volume));
+        }
+        if clip.fade_in > 0.0 {
+            af.push(format!("afade=t=in:ss=0:d={}", clip.fade_in));
+        }
+        if clip.fade_out > 0.0 {
+            let st = (clip.duration - clip.fade_out).max(0.0);
+            af.push(format!("afade=t=out:st={st:.2}:d={}", clip.fade_out));
+        }
+        if (clip.speed - 1.0).abs() > 0.001 {
+            af.push(format!("atempo={}", clip.speed));
+        }
+        af.push(format!("adelay={delay_ms}|{delay_ms}"));
+        filter_parts.push(format!("[{input_idx}:a]{}[{a_tag}]", af.join(",")));
+        audio_tags.push(format!("[{a_tag}]"));
+    }
+
+    let current_audio_out = if audio_tags.len() > 1 {
+        let tag = "a_mixed".to_string();
+        filter_parts.push(format!(
+            "{}amix=inputs={}:duration=longest:dropout_transition=0,volume={}[{tag}]",
+            audio_tags.join(""),
+            audio_tags.len(),
+            audio_tags.len()
+        ));
+        tag
+    } else if audio_tags.len() == 1 {
+        audio_tags[0].trim_matches(['[', ']']).to_string()
+    } else {
+        inputs.push("-f".to_string());
+        inputs.push("lavfi".to_string());
+        inputs.push("-i".to_string());
+        inputs.push("anullsrc=r=48000:cl=stereo".to_string());
+        format!("{input_index}:a")
+    };
+
+    let mut args = vec!["-y".to_string()];
+    args.extend(inputs);
+    if !filter_parts.is_empty() {
+        args.push("-filter_complex".to_string());
+        args.push(filter_parts.join(";"));
+        args.push("-map".to_string());
+        args.push(format!("[{current_video_out}]"));
+        args.push("-map".to_string());
+        if current_audio_out.contains(':') {
+            args.push(current_audio_out);
+        } else {
+            args.push(format!("[{current_audio_out}]"));
+        }
+    } else {
+        args.push("-map".to_string());
+        args.push(current_video_out);
+        args.push("-map".to_string());
+        args.push(current_audio_out);
+    }
+
+    let gpu = detect_gpu_encoder();
+    args.extend(gpu.args);
+    args.extend([
+        "-pix_fmt".to_string(),
+        "yuv420p".to_string(),
+        "-c:a".to_string(),
+        "aac".to_string(),
+        "-b:a".to_string(),
+        "256k".to_string(),
+        "-ar".to_string(),
+        "48000".to_string(),
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        "-t".to_string(),
+        safe_total_duration.to_string(),
+        output_path.clone(),
+    ]);
+
+    // Cancelar cualquier exportación previa antes de arrancar
+    state.cancel();
+    state.cancelled.store(false, Ordering::SeqCst);
+
+    let mut child = hidden_command("ffmpeg")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "FFmpeg no está instalado o no se encuentra en el PATH del sistema.".to_string()
+            } else {
+                format!("No se pudo iniciar FFmpeg: {e}")
+            }
+        })?;
+
+    let stderr = child.stderr.take();
+    if let Ok(mut guard) = state.child.lock() {
+        *guard = Some(child);
+    }
+
+    let mut stderr_tail = String::new();
+    if let Some(err_stream) = stderr {
+        let mut reader = BufReader::new(err_stream);
+        let mut buf = Vec::new();
+        while let Ok(n) = reader.read_until(b'\r', &mut buf) {
+            if n == 0 {
+                break;
+            }
+            let chunk = String::from_utf8_lossy(&buf);
+            for line in chunk.lines() {
+                if let Some(cur_sec) = parse_ffmpeg_time(line) {
+                    let pct = ((cur_sec / safe_total_duration) * 100.0).round().clamp(1.0, 99.0) as u32;
+                    on_progress(pct);
+                }
+                if !line.trim().is_empty() {
+                    stderr_tail.push_str(line);
+                    stderr_tail.push('\n');
+                    if stderr_tail.len() > 1600 {
+                        let cut = stderr_tail.len() - 1200;
+                        stderr_tail = stderr_tail[cut..].to_string();
+                    }
+                }
+            }
+            buf.clear();
+        }
+    }
+
+    let exit_status = {
+        let mut guard = state.child.lock().map_err(|_| "Error interno de exportación.".to_string())?;
+        if let Some(mut c) = guard.take() {
+            c.wait().map_err(|e| format!("Error esperando a FFmpeg: {e}"))?
+        } else if state.cancelled.load(Ordering::SeqCst) {
+            return Err("Exportación cancelada por el usuario.".to_string());
+        } else {
+            return Err("El proceso de exportación finalizó inesperadamente.".to_string());
+        }
+    };
+
+    if state.cancelled.load(Ordering::SeqCst) {
+        return Err("Exportación cancelada por el usuario.".to_string());
+    }
+
+    if exit_status.success() {
+        on_progress(100);
+        Ok(ExportResult {
+            status: "completed".to_string(),
+            output_path,
+        })
+    } else {
+        let last_line = stderr_tail
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("");
+        let detail = if last_line.is_empty() {
+            String::new()
+        } else {
+            format!(": {last_line}")
+        };
+        Err(format!(
+            "FFmpeg terminó con código {:?}{detail}",
+            exit_status.code()
+        ))
+    }
+}

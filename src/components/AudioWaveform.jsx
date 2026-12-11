@@ -65,7 +65,7 @@ function WaveformCanvasChunk({
     for (let i = 0; i < numBars; i++) {
       const localX = i * step;
       const globalX = chunkStartX + localX;
-      let amp = 0.2;
+      let amp;
 
       if (hasRealPeaks) {
         // Mapear la posición de la barra al segundo exacto dentro del audio

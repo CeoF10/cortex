@@ -518,7 +518,7 @@ export default function Timeline({
     const standardSteps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
     const major = standardSteps.find((s) => s >= targetSeconds) || 600;
     
-    let minor = major / 5;
+    let minor;
     if (major <= 2) minor = 0.5;
     else if (major <= 5) minor = 1;
     else if (major <= 15) minor = 5;
@@ -546,27 +546,6 @@ export default function Timeline({
     }
     return marks;
   }, [timelineDuration, zoom, rulerStep]);
-
-  // Manejo de playhead en la regla y paneo con clic central (botón de rueda)
-  const handleTimelineMouseDown = (e) => {
-    // Si presiona el botón central (rueda del ratón) o presiona con Shift+clic o con Espacio presionado -> Paneo (Mano)
-    if (e.button === 1 || e.shiftKey) {
-      e.preventDefault();
-      setIsPanning(true);
-      panStartRef.current = {
-        x: e.clientX,
-        scrollLeft: scrollContainerRef.current ? scrollContainerRef.current.scrollLeft : 0
-      };
-      return;
-    }
-
-    // Clic izquierdo estándar en la regla o fondo de pista -> Posicionar cabezal
-    if (e.button === 0) {
-      setSelectedClipId(null);
-      setIsScrubbing(true);
-      updatePlayheadPosition(e);
-    }
-  };
 
   const updatePlayheadPosition = useCallback(
     (e) => {
@@ -623,6 +602,25 @@ export default function Timeline({
     },
     [zoom, timelineDuration, tracks, isMagnetic, setCurrentTime]
   );
+
+  // Manejo de playhead en la regla y paneo con clic central (botón de rueda)
+  const handleTimelineMouseDown = (e) => {
+    if (e.button === 1 || e.shiftKey) {
+      e.preventDefault();
+      setIsPanning(true);
+      panStartRef.current = {
+        x: e.clientX,
+        scrollLeft: scrollContainerRef.current ? scrollContainerRef.current.scrollLeft : 0
+      };
+      return;
+    }
+
+    if (e.button === 0) {
+      setSelectedClipId(null);
+      setIsScrubbing(true);
+      updatePlayheadPosition(e);
+    }
+  };
 
   // Navegación instantánea al Inicio (0:00)
   const handleGoToStart = useCallback(() => {

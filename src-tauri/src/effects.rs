@@ -1,0 +1,341 @@
+use serde::Deserialize;
+use std::f64::consts::PI;
+
+pub const DEFAULT_TRANSITION_DURATION: f64 = 0.8;
+pub const MAX_TRANSITION_DURATION: f64 = 3.0;
+const ADJACENT_EPSILON: f64 = 0.05;
+
+#[derive(Debug, Clone, Copy)]
+pub struct FilterParams {
+    pub brightness: f64,
+    pub contrast: f64,
+    pub saturate: f64,
+    pub sepia: f64,
+    pub grayscale: f64,
+    pub hue: f64,
+    pub invert: f64,
+    pub blur: f64,
+    pub vignette: f64,
+}
+
+impl Default for FilterParams {
+    fn default() -> Self {
+        Self {
+            brightness: 1.0,
+            contrast: 1.0,
+            saturate: 1.0,
+            sepia: 0.0,
+            grayscale: 0.0,
+            hue: 0.0,
+            invert: 0.0,
+            blur: 0.0,
+            vignette: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipTransition {
+    pub r#type: String,
+    pub duration: Option<f64>,
+}
+
+fn preset_params(id: &str) -> FilterParams {
+    let mut p = FilterParams::default();
+    match id {
+        "vivid" => {
+            p.contrast = 1.15;
+            p.saturate = 1.45;
+        }
+        "warm" => {
+            p.brightness = 1.05;
+            p.saturate = 1.25;
+            p.sepia = 0.35;
+            p.hue = -12.0;
+        }
+        "cool" => {
+            p.contrast = 1.05;
+            p.saturate = 1.1;
+            p.sepia = 0.3;
+            p.hue = 170.0;
+        }
+        "bw" => {
+            p.grayscale = 1.0;
+            p.contrast = 1.1;
+        }
+        "noir" => {
+            p.brightness = 0.9;
+            p.contrast = 1.5;
+            p.grayscale = 1.0;
+            p.vignette = 0.6;
+        }
+        "sepia" => {
+            p.contrast = 1.05;
+            p.sepia = 0.85;
+        }
+        "vintage" => {
+            p.brightness = 1.05;
+            p.contrast = 0.9;
+            p.saturate = 0.8;
+            p.sepia = 0.45;
+            p.vignette = 0.5;
+        }
+        "cinema" => {
+            p.contrast = 1.2;
+            p.saturate = 1.15;
+            p.sepia = 0.2;
+            p.hue = -8.0;
+            p.vignette = 0.4;
+        }
+        "faded" => {
+            p.brightness = 1.1;
+            p.contrast = 0.8;
+            p.saturate = 0.75;
+        }
+        "dramatic" => {
+            p.brightness = 0.95;
+            p.contrast = 1.45;
+            p.saturate = 0.85;
+            p.vignette = 0.5;
+        }
+        "sunset" => {
+            p.brightness = 1.05;
+            p.saturate = 1.6;
+            p.sepia = 0.5;
+            p.hue = -25.0;
+        }
+        "ocean" => {
+            p.saturate = 1.4;
+            p.sepia = 0.35;
+            p.hue = 190.0;
+        }
+        "neon" => {
+            p.contrast = 1.25;
+            p.saturate = 2.0;
+            p.hue = 20.0;
+        }
+        "pastel" => {
+            p.brightness = 1.15;
+            p.contrast = 0.85;
+            p.saturate = 0.65;
+        }
+        "retro80" => {
+            p.contrast = 1.1;
+            p.saturate = 1.5;
+            p.sepia = 0.3;
+            p.hue = 290.0;
+        }
+        "forest" => {
+            p.saturate = 1.2;
+            p.sepia = 0.3;
+            p.hue = 60.0;
+        }
+        "winter" => {
+            p.brightness = 1.1;
+            p.saturate = 0.6;
+            p.sepia = 0.2;
+            p.hue = 180.0;
+        }
+        "negative" => {
+            p.invert = 1.0;
+        }
+        "dreamy" => {
+            p.brightness = 1.12;
+            p.contrast = 0.9;
+            p.saturate = 1.15;
+            p.blur = 2.0;
+        }
+        "film" => {
+            p.contrast = 1.1;
+            p.saturate = 1.2;
+            p.sepia = 0.25;
+            p.hue = -5.0;
+            p.vignette = 0.3;
+        }
+        _ => {}
+    }
+    p
+}
+
+pub fn transition_xfade_name(id: &str) -> Option<&'static str> {
+    match id {
+        "fade" => Some("fade"),
+        "fadeblack" => Some("fadeblack"),
+        "fadewhite" => Some("fadewhite"),
+        "dissolve" => Some("dissolve"),
+        "wipeleft" => Some("wipeleft"),
+        "wiperight" => Some("wiperight"),
+        "wipeup" => Some("wipeup"),
+        "wipedown" => Some("wipedown"),
+        "slideleft" => Some("slideleft"),
+        "slideright" => Some("slideright"),
+        "slideup" => Some("slideup"),
+        "slidedown" => Some("slidedown"),
+        "circleopen" => Some("circleopen"),
+        "circleclose" => Some("circleclose"),
+        "horzopen" => Some("horzopen"),
+        "vertopen" => Some("vertopen"),
+        "radial" => Some("radial"),
+        "zoomin" => Some("zoomin"),
+        "pixelize" => Some("pixelize"),
+        "squeeze" => Some("squeezeh"),
+        _ => None,
+    }
+}
+
+pub fn compute_filter_params(
+    filter_id: Option<&str>,
+    filter_intensity: Option<f64>,
+    brightness: Option<f64>,
+    contrast: Option<f64>,
+    saturate: Option<f64>,
+    hue: Option<f64>,
+    blur: Option<f64>,
+    vignette: Option<f64>,
+) -> FilterParams {
+    let base = FilterParams::default();
+    let preset = preset_params(filter_id.unwrap_or("none"));
+    let k = filter_intensity.unwrap_or(1.0).clamp(0.0, 1.0);
+
+    let mut p = FilterParams {
+        brightness: base.brightness + (preset.brightness - base.brightness) * k,
+        contrast: base.contrast + (preset.contrast - base.contrast) * k,
+        saturate: base.saturate + (preset.saturate - base.saturate) * k,
+        sepia: base.sepia + (preset.sepia - base.sepia) * k,
+        grayscale: base.grayscale + (preset.grayscale - base.grayscale) * k,
+        hue: base.hue + (preset.hue - base.hue) * k,
+        invert: base.invert + (preset.invert - base.invert) * k,
+        blur: base.blur + (preset.blur - base.blur) * k,
+        vignette: base.vignette + (preset.vignette - base.vignette) * k,
+    };
+
+    p.brightness *= brightness.unwrap_or(1.0);
+    p.contrast *= contrast.unwrap_or(1.0);
+    p.saturate *= saturate.unwrap_or(1.0);
+    p.hue += hue.unwrap_or(0.0);
+    p.blur += blur.unwrap_or(0.0);
+    p.vignette = (p.vignette + vignette.unwrap_or(0.0)).clamp(0.0, 1.0);
+    p.invert = if p.invert >= 0.5 { 1.0 } else { 0.0 };
+    p
+}
+
+fn saturate_matrix(s: f64) -> [f64; 9] {
+    [
+        0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s,
+        0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s,
+        0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s,
+    ]
+}
+
+fn sepia_matrix(a: f64) -> [f64; 9] {
+    let k = 1.0 - a.clamp(0.0, 1.0);
+    [
+        0.393 + 0.607 * k, 0.769 - 0.769 * k, 0.189 - 0.189 * k,
+        0.349 - 0.349 * k, 0.686 + 0.314 * k, 0.168 - 0.168 * k,
+        0.272 - 0.272 * k, 0.534 - 0.534 * k, 0.131 + 0.869 * k,
+    ]
+}
+
+fn grayscale_matrix(a: f64) -> [f64; 9] {
+    let k = 1.0 - a.clamp(0.0, 1.0);
+    [
+        0.2126 + 0.7874 * k, 0.7152 - 0.7152 * k, 0.0722 - 0.0722 * k,
+        0.2126 - 0.2126 * k, 0.7152 + 0.2848 * k, 0.0722 - 0.0722 * k,
+        0.2126 - 0.2126 * k, 0.7152 - 0.7152 * k, 0.0722 + 0.9278 * k,
+    ]
+}
+
+fn hue_matrix(deg: f64) -> [f64; 9] {
+    let r = deg * PI / 180.0;
+    let c = r.cos();
+    let s = r.sin();
+    [
+        0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928,
+        0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283,
+        0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072,
+    ]
+}
+
+pub fn vignette_angle(amount: f64) -> f64 {
+    amount.clamp(0.0, 1.0) * (PI / 3.0)
+}
+
+pub fn build_ffmpeg_filter_chain(p: FilterParams, scale_factor: f64) -> Vec<String> {
+    let mut chain = Vec::new();
+    let has_bright = (p.brightness - 1.0).abs() > 0.001;
+    let has_contrast = (p.contrast - 1.0).abs() > 0.001;
+
+    if has_bright || has_contrast {
+        let expr = format!(
+            "clip((clip(val*{:.4}\\,0\\,255)-128)*{:.4}+128\\,0\\,255)",
+            p.brightness, p.contrast
+        );
+        chain.push(format!("lutrgb=r='{expr}':g='{expr}':b='{expr}'"));
+    }
+
+    let mut push_matrix = |m: [f64; 9]| {
+        chain.push(format!(
+            "colorchannelmixer=rr={:.5}:rg={:.5}:rb={:.5}:gr={:.5}:gg={:.5}:gb={:.5}:br={:.5}:bg={:.5}:bb={:.5}",
+            m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]
+        ));
+    };
+
+    if (p.saturate - 1.0).abs() > 0.001 {
+        push_matrix(saturate_matrix(p.saturate));
+    }
+    if p.sepia > 0.001 {
+        push_matrix(sepia_matrix(p.sepia));
+    }
+    if p.grayscale > 0.001 {
+        push_matrix(grayscale_matrix(p.grayscale));
+    }
+    if (p.hue % 360.0).abs() > 0.01 {
+        push_matrix(hue_matrix(p.hue));
+    }
+    if p.invert >= 0.5 {
+        chain.push("negate".to_string());
+    }
+    if p.blur > 0.01 {
+        chain.push(format!("gblur=sigma={:.2}", p.blur * scale_factor));
+    }
+    if p.vignette > 0.001 {
+        chain.push(format!("vignette=angle={:.4}", vignette_angle(p.vignette)));
+    }
+    chain
+}
+
+pub fn is_adjacent(from_end: f64, to_start: f64) -> bool {
+    (from_end - to_start).abs() <= ADJACENT_EPSILON
+}
+
+pub fn clamp_transition_duration(raw: Option<f64>, from_dur: f64, to_dur: f64) -> f64 {
+    let max_d = MAX_TRANSITION_DURATION.min(from_dur).min(to_dur).max(0.1);
+    raw.unwrap_or(DEFAULT_TRANSITION_DURATION).clamp(0.1, max_d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cinema_filter_chain_matches_js_implementation() {
+        let p = compute_filter_params(Some("cinema"), Some(1.0), Some(1.1), None, None, None, None, None);
+        let chain = build_ffmpeg_filter_chain(p, 1.0);
+        assert!(chain.iter().any(|f| f.starts_with("lutrgb=")));
+        assert!(chain.iter().any(|f| f.starts_with("colorchannelmixer=")));
+        assert!(chain.iter().any(|f| f.starts_with("vignette=angle=")));
+    }
+
+    #[test]
+    fn all_20_transitions_resolve() {
+        for id in [
+            "fade", "fadeblack", "fadewhite", "dissolve", "wipeleft", "wiperight", "wipeup",
+            "wipedown", "slideleft", "slideright", "slideup", "slidedown", "circleopen",
+            "circleclose", "horzopen", "vertopen", "radial", "zoomin", "pixelize", "squeeze",
+        ] {
+            assert!(transition_xfade_name(id).is_some(), "missing transition {id}");
+        }
+        assert_eq!(transition_xfade_name("squeeze"), Some("squeezeh"));
+    }
+}

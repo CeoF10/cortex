@@ -667,9 +667,11 @@ export default function App() {
     dragDepthRef.current = 0;
     setIsDraggingFiles(false);
     const api = window.cortexAPI;
-    if (!api?.getPathForFile || !api?.describeFiles || !fileList?.length) return;
+    if (!api?.describeFiles || !fileList?.length) return;
     try {
-      const paths = Array.from(fileList).map((f) => api.getPathForFile(f)).filter(Boolean);
+      const paths = Array.from(fileList)
+        .map((f) => (typeof f === 'string' ? f : api.getPathForFile?.(f)))
+        .filter(Boolean);
       if (paths.length === 0) return;
       const files = await api.describeFiles(paths);
       const processed = await addFilesToMediaPool(files);
@@ -682,6 +684,45 @@ export default function App() {
       console.error('Error importando archivos a pista:', err);
     }
   }, [addFilesToMediaPool, handleAddMediaToTimeline]);
+
+  // Arrastrar y soltar archivos nativos en Tauri (entrega rutas absolutas y posición real del cursor)
+  useEffect(() => {
+    if (viewMode !== 'editor' || !window.cortexAPI?.onNativeFileDrop) return;
+    return window.cortexAPI.onNativeFileDrop(async (payload) => {
+      if (!payload) return;
+      if (payload.type === 'enter' || payload.type === 'over') {
+        setIsDraggingFiles(true);
+      } else if (payload.type === 'leave') {
+        setIsDraggingFiles(false);
+      } else if (payload.type === 'drop') {
+        setIsDraggingFiles(false);
+        const paths = Array.isArray(payload.paths) ? payload.paths : [];
+        if (paths.length === 0) return;
+
+        // Comprobar si soltó sobre una pista concreta de la línea de tiempo
+        let targetTrackId = null;
+        if (payload.position && typeof document !== 'undefined') {
+          const dpr = window.devicePixelRatio || 1;
+          const x = payload.position.x / dpr;
+          const y = payload.position.y / dpr;
+          const el = document.elementFromPoint(x, y);
+          targetTrackId = el?.closest?.('[data-track-id]')?.getAttribute('data-track-id') || null;
+        }
+
+        if (targetTrackId) {
+          await handleDropFilesToTrack(paths, targetTrackId, currentTimeRef.current);
+        } else if (window.cortexAPI?.describeFiles) {
+          try {
+            const files = await window.cortexAPI.describeFiles(paths);
+            await addFilesToMediaPool(files);
+            setActiveTab('media');
+          } catch (err) {
+            console.error('Error importando archivos arrastrados:', err);
+          }
+        }
+      }
+    });
+  }, [viewMode, addFilesToMediaPool, handleDropFilesToTrack]);
 
   // Eliminar de biblioteca
   const handleDeleteMedia = useCallback((mediaId) => {

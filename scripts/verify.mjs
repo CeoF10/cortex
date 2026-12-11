@@ -1,21 +1,22 @@
 #!/usr/bin/env node
 /**
- * Suite de verificación de seguridad, portabilidad (Windows/Linux) e integridad de Cortex.
+ * Suite completa de verificación de Cortex (Tauri/Rust + React + ESLint + UI Smoke Tests).
  * Uso: npm run check
  */
 import fs from 'fs';
 import path from 'path';
 import assert from 'assert/strict';
 import { execFileSync } from 'child_process';
-import { createRequire } from 'module';
+import React from 'react';
+import { renderToString } from 'react-dom/server';
+import { createServer } from 'vite';
 
-const require = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, '..');
 
 let passed = 0;
-function check(name, fn) {
+async function check(name, fn) {
   try {
-    fn();
+    await fn();
     console.log(`  [PASS] ${name}`);
     passed++;
   } catch (err) {
@@ -24,74 +25,63 @@ function check(name, fn) {
   }
 }
 
-console.log('\nVerificando seguridad, portabilidad y build de Cortex...\n');
+console.log('\nVerificando seguridad, Rust/Tauri, ESLint, UI y build de Cortex...\n');
 
-// 1. Seguridad de Electron main.cjs
-const mainSrc = fs.readFileSync(path.join(root, 'electron/main.cjs'), 'utf8');
-check('Electron webSecurity habilitado (true)', () => {
-  assert.match(mainSrc, /webSecurity:\s*true/);
-  assert.doesNotMatch(mainSrc, /webSecurity:\s*false/);
-});
-check('Electron contextIsolation, sandbox y nodeIntegration seguros', () => {
-  assert.match(mainSrc, /contextIsolation:\s*true/);
-  assert.match(mainSrc, /sandbox:\s*true/);
-  assert.match(mainSrc, /nodeIntegration:\s*false/);
-  assert.match(mainSrc, /webviewTag:\s*false/);
-  assert.match(mainSrc, /allowRunningInsecureContent:\s*false/);
-});
-check('Permisos web bloqueados y protección web-contents-created', () => {
-  assert.match(mainSrc, /setPermissionRequestHandler/);
-  assert.match(mainSrc, /will-attach-webview/);
-  assert.match(mainSrc, /will-navigate/);
-});
-check('Protocolo media:// seguro con CORS y soporte Windows/Linux', () => {
-  assert.match(mainSrc, /corsEnabled:\s*true/);
-  assert.doesNotMatch(mainSrc, /bypassCSP:\s*true/);
-  assert.match(mainSrc, /resolveAllowedMediaFile/);
-  assert.match(mainSrc, /Scripts', 'python\.exe'/);
+// 1. ESLint estático (previene errores TDZ, hooks mal usados, variables no definidas)
+await check('ESLint (0 errores en src/ y shared/)', () => {
+  const eslintBin = path.join(root, 'node_modules/.bin', process.platform === 'win32' ? 'eslint.cmd' : 'eslint');
+  execFileSync(eslintBin, ['src', 'shared'], { cwd: root, stdio: 'pipe' });
 });
 
-// 2. Seguridad y portabilidad de ffmpeg_export.cjs
-const ffSrc = fs.readFileSync(path.join(root, 'electron/ffmpeg_export.cjs'), 'utf8');
-const ffMod = require(path.join(root, 'electron/ffmpeg_export.cjs'));
+// 2. Seguridad y configuración de Tauri v2 (Rust)
+const tauriConf = JSON.parse(fs.readFileSync(path.join(root, 'src-tauri/tauri.conf.json'), 'utf8'));
+const capabilities = JSON.parse(fs.readFileSync(path.join(root, 'src-tauri/capabilities/default.json'), 'utf8'));
+const rustSec = fs.readFileSync(path.join(root, 'src-tauri/src/security.rs'), 'utf8');
+const rustExport = fs.readFileSync(path.join(root, 'src-tauri/src/ffmpeg_export.rs'), 'utf8');
 
-check('Sin execSync ni 2>/dev/null (compatible con Windows)', () => {
-  assert.doesNotMatch(ffSrc, /\bexecSync\b/);
-  assert.doesNotMatch(ffSrc, /2>\/dev\/null/);
-  assert.match(ffSrc, /windowsHide:\s*true/);
+await check('Tauri v2 CSP estricta y permisos mínimos (capabilities)', () => {
+  const csp = tauriConf.app?.security?.csp || '';
+  assert.match(csp, /object-src 'none'/);
+  assert.match(csp, /base-uri 'none'/);
+  assert.match(csp, /media:/);
+  assert.doesNotMatch(csp, /unsafe-eval/);
+  assert.ok(Array.isArray(capabilities.permissions));
+  assert.ok(capabilities.permissions.includes('core:window:allow-set-fullscreen'));
 });
 
-check('Sanitización ASS contra inyecciones (fuentes, colores, texto y rutas Windows)', () => {
-  assert.equal(ffMod.cleanFontName("Montserrat\nStyle: Evil,0"), 'Montserrat');
-  assert.equal(ffMod.cleanFontName("'Bebas Neue', Impact, sans-serif"), 'Bebas Neue');
-  assert.equal(ffMod.colorToAss('#ZZZZZZ'), '&H00FFFFFF&');
-  assert.equal(ffMod.colorToAss('#00E5FF'), '&H00FFE500&');
-  assert.equal(ffMod.sanitizeAssText('Hola {\\b1}mundo\nnext', false), 'Hola (/b1)mundo next');
-  assert.equal(ffMod.sanitizeAssText('Linea 1\nLinea 2', true), 'Linea 1\\NLinea 2');
-  const winEsc = ffMod.escapeFfmpegFilterPath("C:\\Users\\O'Brien\\AppData\\temp.ass");
-  assert.ok(!winEsc.includes('\\U'), 'No debe quedar barra invertida sin escapar');
-  assert.ok(winEsc.includes('C\\:/Users/'), 'Debe escapar dos puntos de unidad Windows');
-  assert.ok(winEsc.includes("\\\\'"), 'Debe escapar comillas simples en ruta');
+await check('Backend Rust con validación estricta de rutas y ventanas ocultas en Windows', () => {
+  assert.match(rustSec, /resolve_allowed_media_file/);
+  assert.match(rustSec, /CREATE_NO_WINDOW/);
+  assert.match(rustSec, /parse_http_range/);
+  assert.match(rustExport, /escape_ffmpeg_filter_path/);
+  assert.match(rustExport, /sanitize_ass_text/);
+});
+
+await check('Pruebas unitarias de Rust (cargo test --offline)', () => {
+  execFileSync('cargo', ['test', '--offline', '--manifest-path', path.join(root, 'src-tauri/Cargo.toml')], {
+    cwd: root,
+    stdio: 'pipe'
+  });
 });
 
 // 3. Seguridad y portabilidad de Python transcribe.py
 const pySrc = fs.readFileSync(path.join(root, 'python/transcribe.py'), 'utf8');
-check('Python usa tempfile seguro (sin /tmp/ hardcodeado, compatible con Windows)', () => {
+await check('Python usa tempfile seguro (sin /tmp/ hardcodeado, compatible con Windows)', () => {
   assert.doesNotMatch(pySrc, /\/tmp\//);
   assert.match(pySrc, /tempfile\.mkstemp/);
   assert.match(pySrc, /CREATE_NO_WINDOW/);
 });
 
-check('Sintaxis de python/transcribe.py válida', () => {
+await check('Sintaxis de python/transcribe.py válida', () => {
   const pyCmd = process.platform === 'win32' ? 'python' : 'python3';
   execFileSync(pyCmd, ['-m', 'py_compile', path.join(root, 'python/transcribe.py')], { stdio: 'pipe' });
 });
 
-// 4. Módulo compartido de efectos y utilidades URL
+// 4. Motor compartido de efectos y normalización de URLs
 const effects = await import(path.join(root, 'shared/effects.mjs'));
 const mediaUrl = await import(path.join(root, 'src/utils/mediaUrl.js'));
 
-check('Motor compartido de filtros y transiciones operativo', () => {
+await check('Motor compartido de filtros y transiciones operativo', () => {
   assert.ok(effects.FILTER_PRESETS.length >= 20);
   assert.ok(effects.TRANSITIONS.length >= 20);
   const p = effects.getClipFilterParams({ filterId: 'cinema', brightness: 1.1 });
@@ -99,7 +89,7 @@ check('Motor compartido de filtros y transiciones operativo', () => {
   assert.ok(effects.buildFfmpegFilterChain(p).length > 0);
 });
 
-check('Normalización de URLs multimedia para Linux y Windows', () => {
+await check('Normalización de URLs multimedia para Linux y Windows', () => {
   const lin = mediaUrl.normalizeMediaUrl('', '/home/user/mi video #1.mp4');
   assert.equal(lin, 'media://local/?path=%2Fhome%2Fuser%2Fmi%20video%20%231.mp4');
   const win = mediaUrl.normalizeMediaUrl('', 'C:\\Users\\Ana\\Videos\\clip 1.mp4');
@@ -108,8 +98,88 @@ check('Normalización de URLs multimedia para Linux y Windows', () => {
   assert.equal(legacyFile, 'media://local/?path=%2Fhome%2Fuser%2Fclip.mp4');
 });
 
-// 5. Build de producción y CSP
-check('Build de producción dist/index.html con CSP estricta', () => {
+// 5. Pruebas automáticas de renderizado de todos los componentes React (detecta crashes al instante)
+await check('Renderizado completo de componentes UI (Inicio, Editor, 5 pestañas, Propiedades, Timeline, Modales)', async () => {
+  globalThis.localStorage = { getItem: () => null, setItem: () => {} };
+  globalThis.window = { addEventListener: () => {}, removeEventListener: () => {} };
+  globalThis.document = {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    createElement: () => ({ getContext: () => null })
+  };
+
+  const server = await createServer({
+    root,
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'error'
+  });
+
+  try {
+    const noop = () => {};
+    const sampleTracks = [
+      { id: 't1', name: 'Pista 1', clips: [{ id: 'c1', type: 'video', name: 'demo.mp4', start: 0, duration: 5 }] },
+      { id: 't2', name: 'Pista 2', clips: [{ id: 'c2', type: 'text', text: 'Hola mundo', start: 0, duration: 2, isSubtitle: true }] }
+    ];
+
+    const views = [
+      ['App', '/src/App.jsx', {}],
+      ['HomeScreen', '/src/components/HomeScreen.jsx', { projects: [], onNewProject: noop, onOpenProject: noop, onDeleteProject: noop, onDuplicateProject: noop }],
+      ['Navbar', '/src/components/Navbar.jsx', { projectName: 'Demo', setProjectName: noop, currentTime: 0, totalDuration: 10, aspectRatio: '16:9', setAspectRatio: noop, onOpenAutoSubtitles: noop, onOpenExport: noop, onGoHome: noop }],
+      ['CanvasPlayer', '/src/components/CanvasPlayer.jsx', { currentTime: 0, setCurrentTime: noop, totalDuration: 10, isPlaying: false, setIsPlaying: noop, aspectRatio: '16:9', tracks: sampleTracks }],
+      ['Timeline', '/src/components/Timeline.jsx', { currentTime: 0, setCurrentTime: noop, totalDuration: 10, tracks: sampleTracks, setTracks: noop, selectedClipId: 'c1', setSelectedClipId: noop, zoom: 60, setZoom: noop, isPlaying: false }],
+      ['AutoSubtitleModal', '/src/components/AutoSubtitleModal.jsx', { isOpen: true, onClose: noop, mediaPool: [], onApplySubtitles: noop }],
+      ['ExportModal', '/src/components/ExportModal.jsx', { isOpen: true, onClose: noop, totalDuration: 10, aspectRatio: '16:9', tracks: sampleTracks }]
+    ];
+
+    for (const [name, modPath, props] of views) {
+      const mod = await server.ssrLoadModule(modPath);
+      const html = renderToString(React.createElement(mod.default, props));
+      assert.ok(html.length > 50, `${name} renderizó vacío`);
+    }
+
+    const MediaPanel = (await server.ssrLoadModule('/src/components/MediaPanel.jsx')).default;
+    for (const tab of ['media', 'text', 'subtitles', 'filters', 'transitions']) {
+      const html = renderToString(React.createElement(MediaPanel, {
+        activeTab: tab,
+        setActiveTab: noop,
+        mediaPool: [{ id: 'm1', name: 'demo.mp4', type: 'video', duration: 5 }],
+        onImportFiles: noop,
+        onAddMediaToTimeline: noop,
+        onAddTextToTimeline: noop,
+        onDeleteMedia: noop,
+        subtitles: [{ id: 's1', text: 'Hola', start: 0, duration: 2, isSubtitle: true }],
+        onOpenAutoSubtitles: noop,
+        onSelectSubtitle: noop,
+        onApplySubtitleTheme: noop,
+        activeThemeId: 'theme_blue_electric'
+      }));
+      assert.ok(html.length > 50, `MediaPanel(${tab}) renderizó vacío`);
+    }
+
+    const PropertiesPanel = (await server.ssrLoadModule('/src/components/PropertiesPanel.jsx')).default;
+    for (const clip of [
+      { id: 'c1', type: 'video', name: 'v.mp4', start: 0, duration: 5 },
+      { id: 'c2', type: 'image', name: 'i.png', start: 0, duration: 3 },
+      { id: 'c3', type: 'text', text: 'Hola', start: 0, duration: 2, isSubtitle: true },
+      { id: 'c4', type: 'audio', name: 'a.mp3', start: 0, duration: 4, volume: 0, muted: true }
+    ]) {
+      const html = renderToString(React.createElement(PropertiesPanel, {
+        selectedClipId: clip.id,
+        tracks: [{ id: 't1', name: 'Pista 1', clips: [clip] }],
+        setTracks: noop,
+        totalDuration: 10,
+        aspectRatio: '16:9'
+      }));
+      assert.ok(html.length > 50, `PropertiesPanel(${clip.type}) renderizó vacío`);
+    }
+  } finally {
+    await server.close();
+  }
+});
+
+// 6. Build de producción y CSP
+await check('Build de producción dist/index.html con CSP estricta', () => {
   const distHtml = path.join(root, 'dist/index.html');
   assert.ok(fs.existsSync(distHtml), 'Falta dist/index.html — ejecuta npm run build');
   const html = fs.readFileSync(distHtml, 'utf8');
@@ -118,9 +188,18 @@ check('Build de producción dist/index.html con CSP estricta', () => {
   assert.doesNotMatch(html, /media-src[^;]*https:/);
 });
 
-// 6. Instaladores presentes
-check('Scripts de instalación y lanzamiento para Linux y Windows presentes', () => {
-  for (const rel of ['start.sh', 'start.bat', 'start.vbs', 'scripts/install-linux.sh', 'scripts/install-windows.ps1']) {
+// 7. Assets y scripts presentes
+await check('Assets limpios y lanzadores Linux/Windows presentes', () => {
+  for (const rel of [
+    'start.sh',
+    'start.bat',
+    'start.vbs',
+    'assets/hero-sunset.jpg',
+    'assets/card-horizontal.jpg',
+    'assets/card-vertical.jpg',
+    'src-tauri/Cargo.toml',
+    'src-tauri/tauri.conf.json'
+  ]) {
     assert.ok(fs.existsSync(path.join(root, rel)), `Falta ${rel}`);
   }
 });

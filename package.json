@@ -1,9 +1,8 @@
 {
   "name": "cortex",
   "productName": "Cortex",
-  "version": "1.1.0",
-  "description": "Editor de video de escritorio multiplataforma (Linux y Windows) con línea de tiempo multipista, subtítulos IA locales y exportación FFmpeg",
-  "main": "electron/main.cjs",
+  "version": "1.2.0",
+  "description": "Editor de video de escritorio multiplataforma (Tauri/Rust + React) con línea de tiempo multipista, subtítulos IA locales y exportación FFmpeg",
   "engines": {
     "node": ">=20.19.0"
   },
@@ -16,10 +15,14 @@
     "url": "https://github.com/CeoF10/cortex/issues"
   },
   "scripts": {
-    "dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .\"",
+    "dev": "tauri dev",
+    "dev:web": "vite",
     "build": "vite build",
-    "start": "electron .",
+    "build:desktop": "tauri build",
+    "tauri": "tauri",
+    "start": "bash start.sh",
     "preview": "vite preview",
+    "lint": "eslint src shared",
     "check": "node scripts/verify.mjs",
     "install:linux": "bash scripts/install-linux.sh",
     "install:linux:ai": "bash scripts/install-linux.sh --with-ai",
@@ -28,7 +31,8 @@
   },
   "keywords": [
     "video-editor",
-    "electron",
+    "tauri",
+    "rust",
     "timeline",
     "whisper",
     "ffmpeg",
@@ -38,19 +42,22 @@
   "author": "CeoF10",
   "license": "MIT",
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
     "lucide-react": "^1.55.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@tauri-apps/cli": "^2.13.0",
     "@vitejs/plugin-react": "^6.1.2",
     "autoprefixer": "^10.6.1",
-    "concurrently": "^10.0.6",
-    "cross-env": "^10.1.0",
-    "electron": "^44.10.1",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
     "postcss": "^8.5.29",
     "tailwindcss": "^3.4.19",
-    "vite": "^8.3.4",
-    "wait-on": "^9.5.1"
+    "vite": "^8.3.4"
   }
 }

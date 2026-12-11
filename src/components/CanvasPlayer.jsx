@@ -718,6 +718,9 @@ export default function CanvasPlayer({
       if (e.key === 'Escape' && isExpandedFallback) {
         e.preventDefault();
         setIsExpandedFallback(false);
+        if (window.cortexAPI?.setFullscreen) {
+          window.cortexAPI.setFullscreen(false).catch(() => {});
+        }
         return;
       }
 
@@ -755,15 +758,30 @@ export default function CanvasPlayer({
     if (document.fullscreenElement) {
       try {
         await document.exitFullscreen();
-      } catch (e) {
+      } catch {
         setIsFullscreen(false);
+      }
+      if (window.cortexAPI?.setFullscreen) {
+        window.cortexAPI.setFullscreen(false).catch(() => {});
       }
       setIsExpandedFallback(false);
       return;
     }
     if (isExpandedFallback) {
       setIsExpandedFallback(false);
+      if (window.cortexAPI?.setFullscreen) {
+        window.cortexAPI.setFullscreen(false).catch(() => {});
+      }
       return;
+    }
+    if (window.cortexAPI?.setFullscreen) {
+      try {
+        await window.cortexAPI.setFullscreen(true);
+        setIsExpandedFallback(true);
+        return;
+      } catch {
+        // continuar con Web Fullscreen / modo expandido
+      }
     }
     try {
       if (typeof containerRef.current.requestFullscreen === 'function') {
@@ -771,7 +789,7 @@ export default function CanvasPlayer({
         setIsFullscreen(true);
         return;
       }
-    } catch (e) {
+    } catch {
       // Si el entorno bloquea Fullscreen API, ampliar el reproductor a toda la ventana
     }
     setIsExpandedFallback(true);
