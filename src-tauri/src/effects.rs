@@ -257,6 +257,18 @@ fn hue_matrix(deg: f64) -> [f64; 9] {
     ]
 }
 
+fn mul_matrix3(b: [f64; 9], a: [f64; 9]) -> [f64; 9] {
+    let mut out = [0.0; 9];
+    for row in 0..3 {
+        for col in 0..3 {
+            out[row * 3 + col] = b[row * 3] * a[col]
+                + b[row * 3 + 1] * a[3 + col]
+                + b[row * 3 + 2] * a[6 + col];
+        }
+    }
+    out
+}
+
 pub fn vignette_angle(amount: f64) -> f64 {
     amount.clamp(0.0, 1.0) * (PI / 3.0)
 }
@@ -274,24 +286,32 @@ pub fn build_ffmpeg_filter_chain(p: FilterParams, scale_factor: f64) -> Vec<Stri
         chain.push(format!("lutrgb=r='{expr}':g='{expr}':b='{expr}'"));
     }
 
-    let mut push_matrix = |m: [f64; 9]| {
+    // Combinar todas las transformaciones lineales de color en una sola matriz 3x3 (1 sola pasada en lugar de hasta 4)
+    let mut combined: Option<[f64; 9]> = None;
+    let mut apply_matrix = |m: [f64; 9]| {
+        combined = Some(match combined {
+            Some(prev) => mul_matrix3(m, prev),
+            None => m,
+        });
+    };
+
+    if (p.saturate - 1.0).abs() > 0.001 {
+        apply_matrix(saturate_matrix(p.saturate));
+    }
+    if p.sepia > 0.001 {
+        apply_matrix(sepia_matrix(p.sepia));
+    }
+    if p.grayscale > 0.001 {
+        apply_matrix(grayscale_matrix(p.grayscale));
+    }
+    if (p.hue % 360.0).abs() > 0.01 {
+        apply_matrix(hue_matrix(p.hue));
+    }
+    if let Some(m) = combined {
         chain.push(format!(
             "colorchannelmixer=rr={:.5}:rg={:.5}:rb={:.5}:gr={:.5}:gg={:.5}:gb={:.5}:br={:.5}:bg={:.5}:bb={:.5}",
             m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]
         ));
-    };
-
-    if (p.saturate - 1.0).abs() > 0.001 {
-        push_matrix(saturate_matrix(p.saturate));
-    }
-    if p.sepia > 0.001 {
-        push_matrix(sepia_matrix(p.sepia));
-    }
-    if p.grayscale > 0.001 {
-        push_matrix(grayscale_matrix(p.grayscale));
-    }
-    if (p.hue % 360.0).abs() > 0.01 {
-        push_matrix(hue_matrix(p.hue));
     }
     if p.invert >= 0.5 {
         chain.push("negate".to_string());

@@ -118,6 +118,11 @@ if ($WithAI) {
   & $VenvPython -m pip install --upgrade pip
   & $VenvPython -m pip install -r (Join-Path $RootDir 'python\requirements.txt')
   if ($LASTEXITCODE -ne 0) { Write-Fail "Error instalando dependencias de Python." }
+  if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+    Write-Info "GPU NVIDIA detectada: instalando librerías CUDA 12/cuDNN para subtítulos IA ultrarrápidos..."
+    & $VenvPython -m pip install --upgrade nvidia-cublas-cu12 nvidia-cudnn-cu12
+    if ($LASTEXITCODE -ne 0) { Write-Warn "No se pudieron instalar librerías CUDA pip; se usará CPU automáticamente." }
+  }
   Write-Ok "Motor de subtítulos IA (Faster-Whisper) instalado."
 }
 

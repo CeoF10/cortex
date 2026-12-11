@@ -211,7 +211,7 @@ pub fn extract_waveform(file_path: &Path) -> Vec<f64> {
     let Ok(mut child) = hidden_command("ffmpeg")
         .args(["-v", "quiet", "-i"])
         .arg(file_path)
-        .args(["-ac", "1", "-ar", "20", "-f", "f32le", "pipe:1"])
+        .args(["-vn", "-sn", "-dn", "-ac", "1", "-ar", "20", "-f", "f32le", "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -273,6 +273,9 @@ pub fn extract_thumbnail(file_path: &Path) -> Option<String> {
         .args(["-v", "quiet", "-ss", "1", "-i"])
         .arg(file_path)
         .args([
+            "-an",
+            "-sn",
+            "-dn",
             "-frames:v",
             "1",
             "-q:v",

@@ -156,78 +156,135 @@ impl ActiveExportState {
 
 static GPU_INFO_CACHE: OnceLock<GpuEncoderInfo> = OnceLock::new();
 
+fn probe_encoder_works(encoder: &str) -> bool {
+    hidden_command("ffmpeg")
+        .args([
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=256x256:d=0.04",
+            "-c:v",
+            encoder,
+            "-f",
+            "null",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 pub fn detect_gpu_encoder() -> GpuEncoderInfo {
     GPU_INFO_CACHE
         .get_or_init(|| {
-            let has_nvenc = hidden_command("ffmpeg")
+            let encoders_out = hidden_command("ffmpeg")
                 .args(["-hide_banner", "-encoders"])
                 .stdin(Stdio::null())
                 .output()
-                .map(|o| {
-                    o.status.success()
-                        && String::from_utf8_lossy(&o.stdout).contains("h264_nvenc")
-                })
-                .unwrap_or(false);
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default();
 
-            if has_nvenc {
-                let probe_ok = hidden_command("ffmpeg")
-                    .args([
-                        "-y",
-                        "-f",
-                        "lavfi",
-                        "-i",
-                        "color=c=black:s=256x256:d=0.04",
+            if encoders_out.contains("h264_nvenc") && probe_encoder_works("h264_nvenc") {
+                return GpuEncoderInfo {
+                    encoder: "h264_nvenc".to_string(),
+                    is_gpu: true,
+                    name: "NVIDIA NVENC (GPU Hardware)".to_string(),
+                    args: [
                         "-c:v",
                         "h264_nvenc",
-                        "-f",
-                        "null",
-                        "-",
-                    ])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false);
+                        "-preset",
+                        "p4",
+                        "-rc",
+                        "vbr",
+                        "-cq",
+                        "19",
+                        "-spatial-aq",
+                        "1",
+                        "-temporal-aq",
+                        "1",
+                        "-rc-lookahead",
+                        "8",
+                        "-profile:v",
+                        "high",
+                        "-b:v",
+                        "0",
+                    ]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect(),
+                };
+            }
 
-                if probe_ok {
-                    return GpuEncoderInfo {
-                        encoder: "h264_nvenc".to_string(),
-                        is_gpu: true,
-                        name: "NVIDIA NVENC (GPU Hardware)".to_string(),
-                        args: [
-                            "-c:v",
-                            "h264_nvenc",
-                            "-preset",
-                            "p5",
-                            "-cq",
-                            "18",
-                            "-spatial-aq",
-                            "1",
-                            "-temporal-aq",
-                            "1",
-                            "-rc-lookahead",
-                            "20",
-                            "-profile:v",
-                            "high",
-                            "-b:v",
-                            "0",
-                        ]
+            if encoders_out.contains("h264_videotoolbox") && probe_encoder_works("h264_videotoolbox") {
+                return GpuEncoderInfo {
+                    encoder: "h264_videotoolbox".to_string(),
+                    is_gpu: true,
+                    name: "Apple VideoToolbox (GPU Hardware)".to_string(),
+                    args: ["-c:v", "h264_videotoolbox", "-q:v", "65", "-profile:v", "high"]
                         .iter()
                         .map(|s| s.to_string())
                         .collect(),
-                    };
-                }
+                };
+            }
+
+            if encoders_out.contains("h264_qsv") && probe_encoder_works("h264_qsv") {
+                return GpuEncoderInfo {
+                    encoder: "h264_qsv".to_string(),
+                    is_gpu: true,
+                    name: "Intel QuickSync (GPU Hardware)".to_string(),
+                    args: ["-c:v", "h264_qsv", "-preset", "faster", "-global_quality", "20"]
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
+                };
+            }
+
+            if encoders_out.contains("h264_amf") && probe_encoder_works("h264_amf") {
+                return GpuEncoderInfo {
+                    encoder: "h264_amf".to_string(),
+                    is_gpu: true,
+                    name: "AMD AMF (GPU Hardware)".to_string(),
+                    args: [
+                        "-c:v",
+                        "h264_amf",
+                        "-quality",
+                        "balanced",
+                        "-rc",
+                        "cqp",
+                        "-qp_i",
+                        "19",
+                        "-qp_p",
+                        "19",
+                    ]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect(),
+                };
             }
 
             GpuEncoderInfo {
                 encoder: "libx264".to_string(),
                 is_gpu: false,
                 name: "CPU Multithread (libx264)".to_string(),
-                args: ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect(),
+                args: [
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    "19",
+                    "-threads",
+                    "0",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             }
         })
         .clone()
@@ -815,57 +872,10 @@ where
     }
     let _ass_guard = AssGuard(temp_ass_path.clone());
 
-    let mut inputs: Vec<String> = vec![
-        "-f".to_string(),
-        "lavfi".to_string(),
-        "-i".to_string(),
-        format!("color=c=black:s={width}x{height}:r={fps}:d={safe_total_duration}"),
-    ];
-    let mut filter_parts: Vec<String> = Vec::new();
-    let mut current_video_out = "0:v".to_string();
-
-    let mut input_index: usize = 1;
-    let mut clip_input_map: HashMap<String, usize> = HashMap::new();
-    let mut audio_entries: Vec<(usize, CleanClip)> = Vec::new();
-
-    for v in &visual_video_clips {
-        if let Some(ref p) = v.path {
-            inputs.push("-i".to_string());
-            inputs.push(p.to_string_lossy().to_string());
-            clip_input_map.insert(v.id.clone(), input_index);
-            input_index += 1;
-        }
-    }
-    for img in &visual_image_clips {
-        if let Some(ref p) = img.path {
-            inputs.push("-loop".to_string());
-            inputs.push("1".to_string());
-            inputs.push("-i".to_string());
-            inputs.push(p.to_string_lossy().to_string());
-            clip_input_map.insert(img.id.clone(), input_index);
-            input_index += 1;
-        }
-    }
-    for a in &eligible_audio_clips {
-        if a.is_video_audio {
-            if let Some(&existing) = clip_input_map.get(&a.id) {
-                audio_entries.push((existing, a.clone()));
-                continue;
-            }
-        }
-        if let Some(ref p) = a.path {
-            inputs.push("-i".to_string());
-            inputs.push(p.to_string_lossy().to_string());
-            audio_entries.push((input_index, a.clone()));
-            clip_input_map.insert(a.id.clone(), input_index);
-            input_index += 1;
-        }
-    }
-
-    // Transiciones entre clips visuales adyacentes
+    // Transiciones entre clips visuales adyacentes y unidades visuales (ordenados antes de construir entradas)
     let blur_scale = (width.min(height) as f64) / 1080.0;
-    let mut visual_clips = visual_video_clips;
-    visual_clips.extend(visual_image_clips);
+    let mut visual_clips = visual_video_clips.clone();
+    visual_clips.extend(visual_image_clips.clone());
     let visual_by_id: HashMap<String, CleanClip> = visual_clips
         .iter()
         .map(|c| (c.id.clone(), c.clone()))
@@ -954,27 +964,160 @@ where
         }
     });
 
-    let build_clip_stream =
-        |clip: &CleanClip, tag: &str, relative: bool, parts: &mut Vec<String>| -> OverlayConfig {
-            let idx = *clip_input_map.get(&clip.id).unwrap_or(&0);
-            let cfg = build_visual_overlay_config(clip, width, height, relative);
-            let mut f: Vec<String> = Vec::new();
+    // Ruta rápida de video base directo: si la primera capa visual es un video a pantalla completa desde t=0
+    // sin animaciones ni opacidad parcial, evitamos generar el lienzo negro sintético y el overlay RGBA completo.
+    let use_direct_base = units.first().is_some_and(|u| {
+        if u.clips.len() != 1 {
+            return false;
+        }
+        let c = &u.clips[0];
+        c.clip_type == "video"
+            && c.start <= 0.01
+            && c.duration >= safe_total_duration - 0.05
+            && (c.scale - 1.0).abs() < 0.0001
+            && c.pos_x.abs() < 0.001
+            && c.pos_y.abs() < 0.001
+            && c.opacity >= 0.999
+            && c.anim_in == "none"
+            && c.anim_out == "none"
+    });
 
-            if clip.clip_type == "video" {
-                f.push(format!("trim=start={}:duration={}", clip.offset, clip.duration));
-            } else {
-                f.push(format!("trim=duration={}", clip.duration));
+    let mut inputs: Vec<String> = Vec::new();
+    let mut filter_parts: Vec<String> = Vec::new();
+    let mut current_video_out = String::new();
+    let mut input_index: usize = 0;
+
+    if !use_direct_base {
+        inputs.extend([
+            "-f".to_string(),
+            "lavfi".to_string(),
+            "-i".to_string(),
+            format!("color=c=black:s={width}x{height}:r={fps}:d={safe_total_duration}"),
+        ]);
+        current_video_out = "0:v".to_string();
+        input_index = 1;
+    }
+
+    let mut clip_input_map: HashMap<String, usize> = HashMap::new();
+    let mut pre_seeked_ids: HashSet<String> = HashSet::new();
+    let mut audio_entries: Vec<(usize, CleanClip)> = Vec::new();
+
+    for v in &visual_video_clips {
+        if let Some(ref p) = v.path {
+            // Fast input-side seeking (-ss antes de -i): salta instantáneamente al keyframe en clips recortados
+            if v.offset > 0.05 {
+                inputs.push("-ss".to_string());
+                inputs.push(format!("{:.3}", v.offset));
+                pre_seeked_ids.insert(v.id.clone());
             }
-            f.push("setpts=PTS-STARTPTS".to_string());
-            f.push(format!("fps={fps}"));
-
-            if clip.clip_type == "video" && (clip.scale - 1.0).abs() < 0.0001 {
-                f.push(format!("scale={width}:{height}:force_original_aspect_ratio=decrease"));
-            } else {
-                f.push(format!("scale='min({width},iw)*{}':-1", clip.scale));
+            inputs.push("-i".to_string());
+            inputs.push(p.to_string_lossy().to_string());
+            clip_input_map.insert(v.id.clone(), input_index);
+            input_index += 1;
+        }
+    }
+    for img in &visual_image_clips {
+        if let Some(ref p) = img.path {
+            inputs.push("-loop".to_string());
+            inputs.push("1".to_string());
+            inputs.push("-i".to_string());
+            inputs.push(p.to_string_lossy().to_string());
+            clip_input_map.insert(img.id.clone(), input_index);
+            input_index += 1;
+        }
+    }
+    for a in &eligible_audio_clips {
+        if a.is_video_audio {
+            if let Some(&existing) = clip_input_map.get(&a.id) {
+                audio_entries.push((existing, a.clone()));
+                continue;
             }
+        }
+        if let Some(ref p) = a.path {
+            if a.offset > 0.05 {
+                inputs.push("-ss".to_string());
+                inputs.push(format!("{:.3}", a.offset));
+                pre_seeked_ids.insert(a.id.clone());
+            }
+            inputs.push("-i".to_string());
+            inputs.push(p.to_string_lossy().to_string());
+            audio_entries.push((input_index, a.clone()));
+            clip_input_map.insert(a.id.clone(), input_index);
+            input_index += 1;
+        }
+    }
 
+    let build_clip_stream = |clip: &CleanClip,
+                             tag: &str,
+                             relative: bool,
+                             force_rgba: bool,
+                             parts: &mut Vec<String>|
+     -> OverlayConfig {
+        let idx = *clip_input_map.get(&clip.id).unwrap_or(&0);
+        let cfg = build_visual_overlay_config(clip, width, height, relative);
+        let mut f: Vec<String> = Vec::new();
+
+        if clip.clip_type == "video" {
+            let trim_start = if pre_seeked_ids.contains(&clip.id) {
+                0.0
+            } else {
+                clip.offset
+            };
+            f.push(format!("trim=start={trim_start}:duration={}", clip.duration));
+        } else {
+            f.push(format!("trim=duration={}", clip.duration));
+        }
+        f.push("setpts=PTS-STARTPTS".to_string());
+        f.push(format!("fps={fps}"));
+
+        if clip.clip_type == "video" && (clip.scale - 1.0).abs() < 0.0001 {
+            f.push(format!("scale={width}:{height}:force_original_aspect_ratio=decrease"));
+        } else {
+            f.push(format!("scale='min({width},iw)*{}':-1", clip.scale));
+        }
+
+        let fp = compute_filter_params(
+            clip.filter_id.as_deref(),
+            clip.filter_intensity,
+            clip.brightness,
+            clip.contrast,
+            clip.saturate,
+            clip.hue,
+            clip.blur,
+            clip.vignette,
+        );
+        let fp_chain = build_ffmpeg_filter_chain(fp, blur_scale);
+        let needs_rgba = force_rgba
+            || clip.clip_type == "image"
+            || !fp_chain.is_empty()
+            || !cfg.filters.is_empty();
+        if needs_rgba {
             f.push("format=rgba".to_string());
+        }
+        f.extend(fp_chain);
+        f.extend(cfg.filters.iter().cloned());
+
+        parts.push(format!("[{idx}:v]{}[{tag}]", f.join(",")));
+        cfg
+    };
+
+    for (u, unit) in units.iter().enumerate() {
+        let out_tag = format!("vis_stage_{u}");
+        if u == 0 && use_direct_base {
+            let clip = &unit.clips[0];
+            let idx = *clip_input_map.get(&clip.id).unwrap_or(&0);
+            let trim_start = if pre_seeked_ids.contains(&clip.id) {
+                0.0
+            } else {
+                clip.offset
+            };
+            let mut f = vec![
+                format!("trim=start={trim_start}:duration={}", clip.duration),
+                "setpts=PTS-STARTPTS".to_string(),
+                format!("fps={fps}"),
+                format!("scale={width}:{height}:force_original_aspect_ratio=decrease"),
+                format!("pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"),
+            ];
             let fp = compute_filter_params(
                 clip.filter_id.as_deref(),
                 clip.filter_intensity,
@@ -985,20 +1128,20 @@ where
                 clip.blur,
                 clip.vignette,
             );
-            f.extend(build_ffmpeg_filter_chain(fp, blur_scale));
-            f.extend(cfg.filters.iter().cloned());
-
-            parts.push(format!("[{idx}:v]{}[{tag}]", f.join(",")));
-            cfg
-        };
-
-    for (u, unit) in units.iter().enumerate() {
-        let out_tag = format!("vis_stage_{u}");
+            let fp_chain = build_ffmpeg_filter_chain(fp, blur_scale);
+            if !fp_chain.is_empty() {
+                f.push("format=rgba".to_string());
+                f.extend(fp_chain);
+            }
+            filter_parts.push(format!("[{idx}:v]{}[{out_tag}]", f.join(",")));
+            current_video_out = out_tag;
+            continue;
+        }
         if unit.clips.len() == 1 {
             let clip = &unit.clips[0];
             let clip_tag = format!("vis_clip_{u}");
             let shifted_tag = format!("vis_shift_{u}");
-            let cfg = build_clip_stream(clip, &clip_tag, false, &mut filter_parts);
+            let cfg = build_clip_stream(clip, &clip_tag, false, false, &mut filter_parts);
             filter_parts.push(format!("[{clip_tag}]setpts=PTS+{:.3}/TB[{shifted_tag}]", cfg.start));
             filter_parts.push(format!(
                 "[{current_video_out}][{shifted_tag}]overlay=x='{}':y='{}':eof_action=pass:enable='between(t,{},{})'[{out_tag}]",
@@ -1014,7 +1157,7 @@ where
             let clip_tag = format!("vis_c{u}_{i}");
             let base_tag = format!("vis_base{u}_{i}");
             let full_tag = format!("vis_full{u}_{i}");
-            let cfg = build_clip_stream(clip, &clip_tag, true, &mut filter_parts);
+            let cfg = build_clip_stream(clip, &clip_tag, true, true, &mut filter_parts);
             let pre = transition_in.get(&clip.id).map(|t| t.duration / 2.0).unwrap_or(0.0);
             let post = transition_out.get(&clip.id).map(|t| t.duration / 2.0).unwrap_or(0.0);
 
@@ -1085,15 +1228,23 @@ where
             }
             let start = fc.start;
             let end = fc.start + fc.duration;
-            let base_tag = format!("fl_base_{fi}");
-            let src_tag = format!("fl_src_{fi}");
-            let fx_tag = format!("fl_fx_{fi}");
             let out_tag = format!("fl_out_{fi}");
-            filter_parts.push(format!("[{current_video_out}]split[{base_tag}][{src_tag}]"));
-            filter_parts.push(format!("[{src_tag}]format=rgba,{}[{fx_tag}]", chain.join(",")));
-            filter_parts.push(format!(
-                "[{base_tag}][{fx_tag}]overlay=x=0:y=0:eof_action=pass:enable='between(t,{start:.3},{end:.3})'[{out_tag}]"
-            ));
+            if start <= 0.01 && end >= safe_total_duration - 0.05 {
+                // Ruta rápida en línea para filtros que cubren toda la duración (sin split ni overlay extra)
+                filter_parts.push(format!(
+                    "[{current_video_out}]format=rgba,{}[{out_tag}]",
+                    chain.join(",")
+                ));
+            } else {
+                let base_tag = format!("fl_base_{fi}");
+                let src_tag = format!("fl_src_{fi}");
+                let fx_tag = format!("fl_fx_{fi}");
+                filter_parts.push(format!("[{current_video_out}]split[{base_tag}][{src_tag}]"));
+                filter_parts.push(format!("[{src_tag}]format=rgba,{}[{fx_tag}]", chain.join(",")));
+                filter_parts.push(format!(
+                    "[{base_tag}][{fx_tag}]overlay=x=0:y=0:eof_action=pass:enable='between(t,{start:.3},{end:.3})'[{out_tag}]"
+                ));
+            }
             current_video_out = out_tag;
         }
     }
@@ -1110,8 +1261,13 @@ where
     for (idx, (input_idx, clip)) in audio_entries.iter().enumerate() {
         let a_tag = format!("a_track_{idx}");
         let delay_ms = (clip.start * 1000.0).round() as i64;
+        let atrim_start = if pre_seeked_ids.contains(&clip.id) {
+            0.0
+        } else {
+            clip.offset
+        };
         let mut af = vec![
-            format!("atrim=start={}:duration={}", clip.offset, clip.duration),
+            format!("atrim=start={atrim_start}:duration={}", clip.duration),
             "asetpts=PTS-STARTPTS".to_string(),
         ];
         if (clip.volume - 1.0).abs() > 0.001 {
@@ -1127,7 +1283,9 @@ where
         if (clip.speed - 1.0).abs() > 0.001 {
             af.push(format!("atempo={}", clip.speed));
         }
-        af.push(format!("adelay={delay_ms}|{delay_ms}"));
+        if delay_ms > 0 {
+            af.push(format!("adelay={delay_ms}|{delay_ms}"));
+        }
         filter_parts.push(format!("[{input_idx}:a]{}[{a_tag}]", af.join(",")));
         audio_tags.push(format!("[{a_tag}]"));
     }
@@ -1151,9 +1309,11 @@ where
         format!("{input_index}:a")
     };
 
-    let mut args = vec!["-y".to_string()];
+    let mut args = vec!["-y".to_string(), "-threads".to_string(), "0".to_string()];
     args.extend(inputs);
     if !filter_parts.is_empty() {
+        args.push("-filter_complex_threads".to_string());
+        args.push("0".to_string());
         args.push("-filter_complex".to_string());
         args.push(filter_parts.join(";"));
         args.push("-map".to_string());

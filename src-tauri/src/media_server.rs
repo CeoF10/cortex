@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::security::{mime_type_from_path, parse_http_range, resolve_allowed_media_file, RangeResult};
 
-const STREAM_BUF_SIZE: usize = 64 * 1024;
+const STREAM_BUF_SIZE: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -28,8 +28,8 @@ if hasattr(sys.stdout, "reconfigure"):
 def extract_audio_to_16k_wav(input_media_path, temp_wav_path):
     """Extrae audio a 16kHz mono WAV de 16 bits usando ffmpeg."""
     cmd = [
-        "ffmpeg", "-y", "-i", input_media_path,
-        "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
+        "ffmpeg", "-y", "-v", "quiet", "-i", input_media_path,
+        "-vn", "-sn", "-dn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
         temp_wav_path
     ]
     kwargs = {
@@ -83,9 +83,78 @@ def group_words_to_short_chunks(all_words, max_words=4):
     return chunks
 
 
+def preload_nvidia_cuda_libs():
+    """Precarga librerías CUDA 12/cuDNN instaladas por pip en el venv para que CTranslate2 use la GPU."""
+    import ctypes
+    import glob
+    import site
+
+    search_roots = []
+    try:
+        search_roots.extend(site.getsitepackages())
+    except Exception:
+        pass
+    try:
+        user_site = site.getusersitepackages()
+        if user_site:
+            search_roots.append(user_site)
+    except Exception:
+        pass
+
+    py_ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    search_roots.append(os.path.join(sys.prefix, "lib", py_ver, "site-packages"))
+    search_roots.append(os.path.join(sys.prefix, "Lib", "site-packages"))
+
+    seen_dirs = set()
+    lib_dirs = []
+    sub = "bin" if os.name == "nt" else "lib"
+    for root in search_roots:
+        nvidia_dir = os.path.join(root, "nvidia")
+        if not os.path.isdir(nvidia_dir):
+            continue
+        for pkg in sorted(os.listdir(nvidia_dir)):
+            cand = os.path.join(nvidia_dir, pkg, sub)
+            if os.path.isdir(cand) and cand not in seen_dirs:
+                seen_dirs.add(cand)
+                lib_dirs.append(cand)
+
+    if os.name == "nt":
+        for d in lib_dirs:
+            try:
+                os.add_dll_directory(d)
+            except Exception:
+                pass
+        return
+
+    rtld_global = getattr(ctypes, "RTLD_GLOBAL", 0)
+    # Orden de dependencias: nvrtc/cublasLt -> cublas -> cudnn
+    priority_patterns = [
+        "libnvrtc.so*",
+        "libcublasLt.so.12*",
+        "libcublas.so.12*",
+        "libcudnn.so.9*",
+        "libcudnn_ops.so.9*",
+        "libcudnn_cnn.so.9*",
+        "libcudnn_adv.so.9*",
+        "libcudnn_graph.so.9*",
+    ]
+    loaded = set()
+    for pattern in priority_patterns:
+        for d in lib_dirs:
+            for path in sorted(glob.glob(os.path.join(d, pattern))):
+                if path in loaded or not os.path.isfile(path):
+                    continue
+                try:
+                    ctypes.CDLL(path, mode=rtld_global)
+                    loaded.add(path)
+                except OSError:
+                    continue
+
+
 def cuda_libraries_available():
     """Comprueba que las librerías CUDA 12 requeridas por CTranslate2 realmente carguen."""
     import ctypes
+    preload_nvidia_cuda_libs()
     candidates = ["cublas64_12.dll"] if os.name == "nt" else ["libcublas.so.12"]
     for lib in candidates:
         try:
@@ -97,7 +166,12 @@ def cuda_libraries_available():
 
 
 def transcribe_with_faster_whisper(audio_array, model_size="base", language="es"):
+    preload_nvidia_cuda_libs()
     from faster_whisper import WhisperModel
+    try:
+        from faster_whisper import BatchedInferencePipeline
+    except ImportError:
+        BatchedInferencePipeline = None
     import ctranslate2
 
     # Aceleración por Hardware GPU NVIDIA (CUDA) solo si CUDA y libcublas están operativos;
@@ -108,21 +182,56 @@ def transcribe_with_faster_whisper(audio_array, model_size="base", language="es"
         use_cuda = False
 
     lang_param = None if language in ["auto", ""] else language
+    cpu_threads = min(max(os.cpu_count() or 4, 2), 16)
+    vad_params = {"min_silence_duration_ms": 500}
 
     def run_on_device(device, compute_type):
-        model = WhisperModel(model_size, device=device, compute_type=compute_type)
+        model_kwargs = {"device": device, "compute_type": compute_type}
+        if device == "cpu":
+            model_kwargs["cpu_threads"] = cpu_threads
+        model = WhisperModel(model_size, **model_kwargs)
+
+        # BatchedInferencePipeline + VAD acelera 3x-8x saltando silencios y procesando lotes en paralelo
+        if BatchedInferencePipeline is not None:
+            try:
+                batched = BatchedInferencePipeline(model=model)
+                batch_size = 16 if device == "cuda" else 8
+                segments_iter, _info = batched.transcribe(
+                    audio_array,
+                    language=lang_param,
+                    beam_size=2,
+                    batch_size=batch_size,
+                    word_timestamps=True,
+                    vad_filter=True,
+                    vad_parameters=vad_params,
+                    condition_on_previous_text=False,
+                )
+                return list(segments_iter)
+            except Exception:
+                pass
+
         segments_iter, _info = model.transcribe(
-            audio_array, language=lang_param, beam_size=5, word_timestamps=True
+            audio_array,
+            language=lang_param,
+            beam_size=2,
+            word_timestamps=True,
+            vad_filter=True,
+            vad_parameters=vad_params,
+            condition_on_previous_text=False,
         )
         return list(segments_iter)
 
+    used_device = "cpu"
     if use_cuda:
         try:
             segments = run_on_device("cuda", "float16")
+            used_device = "cuda"
         except Exception:
             segments = run_on_device("cpu", "int8")
+            used_device = "cpu"
     else:
         segments = run_on_device("cpu", "int8")
+        used_device = "cpu"
 
     all_extracted_words = []
 
@@ -178,7 +287,7 @@ def transcribe_with_faster_whisper(audio_array, model_size="base", language="es"
         })
         idx += 1
 
-    return results
+    return results, used_device
 
 
 def main():
@@ -217,7 +326,7 @@ def main():
         audio_data = load_wav_as_float32(temp_audio)
 
         try:
-            segments = transcribe_with_faster_whisper(audio_data, model_size, args.language)
+            segments, used_device = transcribe_with_faster_whisper(audio_data, model_size, args.language)
         except ImportError:
             print(json.dumps({
                 "status": "error",
@@ -229,6 +338,7 @@ def main():
         print(json.dumps({
             "status": "success",
             "engine": "faster-whisper",
+            "device": used_device,
             "segments": segments
         }, ensure_ascii=False))
 

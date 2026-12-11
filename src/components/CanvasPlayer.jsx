@@ -40,6 +40,7 @@ export default function CanvasPlayer({
   // Pool de elementos multimedia (almacenados por clip.id y por url)
   const mediaElementsRef = useRef(new Map());
   const renderFrameRef = useRef(null);
+  const hadOverlayTextRef = useRef(false);
 
   // Ref que mantiene la posición exacta de tiempo sin provocar re-renders del bucle
   // Durante la reproducción el bucle es la fuente de verdad: sincronizar desde props solo en pausa
@@ -313,7 +314,7 @@ export default function CanvasPlayer({
     const time = timeOverride !== null ? timeOverride : currentTimeRef.current;
     const canvas = activeCanvas.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true }) || canvas.getContext('2d');
     if (!ctx) return;
 
     const { width, height } = getCanvasDimensions();
@@ -421,7 +422,28 @@ export default function CanvasPlayer({
     }
 
     // 2. Renderizar Textos y Subtítulos en la capa superior (sin que los filtros de video los distorsionen)
+    const activeTexts = [];
+    for (let ti = 0; ti < tracks.length; ti++) {
+      const track = tracks[ti];
+      if (track.hidden) continue;
+      for (let ci = 0; ci < track.clips.length; ci++) {
+        const c = track.clips[ci];
+        if (c.type === 'text' && time >= c.start && time < c.start + c.duration) {
+          activeTexts.push(c);
+        }
+      }
+    }
+
     const overlayCanvas = overlayCanvasRef.current;
+    if (activeTexts.length === 0) {
+      if (overlayCanvas && hadOverlayTextRef.current) {
+        const octx = overlayCanvas.getContext('2d');
+        if (octx) octx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+        hadOverlayTextRef.current = false;
+      }
+      return;
+    }
+
     let textCtx = ctx;
     if (overlayCanvas) {
       if (overlayCanvas.width !== width || overlayCanvas.height !== height) {
@@ -432,16 +454,11 @@ export default function CanvasPlayer({
       if (octx) {
         octx.clearRect(0, 0, width, height);
         textCtx = octx;
+        hadOverlayTextRef.current = true;
       }
     }
 
-    tracks.forEach((track) => {
-      if (track.hidden) return;
-      const activeTexts = track.clips.filter(
-        (c) => c.type === 'text' && time >= c.start && time < c.start + c.duration
-      );
-
-      activeTexts.forEach((t) => {
+    activeTexts.forEach((t) => {
         const relTime = time - t.start;
         const anim = calculateClipAnimation(t, relTime, t.duration, width, height);
 
@@ -562,7 +579,6 @@ export default function CanvasPlayer({
         }
 
         textCtx.restore();
-      });
     });
   }, [tracks, transitionsByTrack, drawVisualClip, getCanvasDimensions, activeCanvas]);
 
@@ -657,25 +673,34 @@ export default function CanvasPlayer({
     }
   }, [isPlaying, allClips, isMuted, computeClipVolume]);
 
-  // Bucle maestro de reproducción a 60 FPS con sincronización al Audio Maestro
+  // Bucle maestro de reproducción limitado a 60 FPS (evita repintar 144/165 veces/s en pantallas de alta tasa)
   useEffect(() => {
     if (!isPlaying) return;
 
     let animId;
     let lastTime = performance.now();
-    // El canvas se pinta a 60 FPS, pero el estado de React (timeline, contadores) a ~30 FPS
+    let lastPaint = 0;
+    // El canvas se pinta a 60 FPS máx., y el estado de React (timeline, contadores) a ~30 FPS
     let lastStateSync = 0;
     const playableClips = allClips.filter((c) => c.type === 'audio' || c.type === 'video');
+    const audioClips = playableClips.filter((c) => c.type === 'audio');
 
     const loop = (now) => {
+      // En pantallas de 120Hz/144Hz/165Hz, limitar el repintado de 1920x1080 a ~60 FPS ahorra >60% de GPU/CPU
+      if (lastPaint !== 0 && now - lastPaint < 15.5) {
+        animId = requestAnimationFrame(loop);
+        return;
+      }
+      lastPaint = now;
+
       const delta = (now - lastTime) / 1000;
       lastTime = now;
 
       let curTime = currentTimeRef.current;
 
       // 1. Identificar si hay un audio activo para usar como reloj maestro absoluto
-      const activeAudioClip = allClips.find(
-        (c) => c.type === 'audio' && curTime >= c.start && curTime < c.start + c.duration
+      const activeAudioClip = audioClips.find(
+        (c) => curTime >= c.start && curTime < c.start + c.duration
       );
       const activeAudioEl = activeAudioClip 
         ? (mediaElementsRef.current.get(activeAudioClip.id) || mediaElementsRef.current.get(activeAudioClip.url))

@@ -609,7 +609,7 @@ export default function Timeline({
         }
 
         // Snapping a los extremos (start y end) de todos los clips en todas las pistas
-        tracks.forEach((tr) => {
+        tracksRef.current.forEach((tr) => {
           tr.clips.forEach((c) => {
             const cStart = c.start;
             const cEnd = c.start + c.duration;
@@ -638,7 +638,7 @@ export default function Timeline({
       setIsSnappingPlayhead(snapped);
       setCurrentTime(newTime);
     },
-    [zoom, timelineDuration, tracks, isMagnetic, setCurrentTime]
+    [zoom, timelineDuration, isMagnetic, setCurrentTime]
   );
 
   // Manejo de playhead en la regla y paneo con clic central (botón de rueda)
@@ -836,9 +836,12 @@ export default function Timeline({
     setSelectedClipId(null);
   };
 
-  // Eventos globales de mouse para scrubbing, arrastre y trimming
+  // Eventos globales de mouse para scrubbing, arrastre y trimming (coalescidos con rAF a 60 FPS)
   useEffect(() => {
-    const handleMouseMove = (e) => {
+    let rafId = null;
+    let pendingEvent = null;
+
+    const processMouseMove = (e) => {
       if (isScrubbing) {
         updatePlayheadPosition(e);
       } else if (draggingClip) {
@@ -1058,7 +1061,35 @@ export default function Timeline({
       }
     };
 
+    const handleMouseMove = (e) => {
+      if (isPanning) {
+        // El paneo directo de scrollLeft no toca React state: ejecutar al instante
+        processMouseMove(e);
+        return;
+      }
+      pendingEvent = { clientX: e.clientX, clientY: e.clientY };
+      if (rafId === null) {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          if (pendingEvent) {
+            const ev = pendingEvent;
+            pendingEvent = null;
+            processMouseMove(ev);
+          }
+        });
+      }
+    };
+
     const handleMouseUp = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (pendingEvent) {
+        const ev = pendingEvent;
+        pendingEvent = null;
+        processMouseMove(ev);
+      }
       setIsScrubbing(false);
       setDraggingClip(null);
       setDragTargetTrackId(null);
@@ -1073,6 +1104,7 @@ export default function Timeline({
       window.addEventListener('mouseup', handleMouseUp);
     }
     return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
     };

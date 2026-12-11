@@ -107,6 +107,10 @@ if [ "$WITH_AI" -eq 1 ]; then
   fi
   "$DIR/python/venv/bin/python" -m pip install --upgrade pip
   "$DIR/python/venv/bin/python" -m pip install -r "$DIR/python/requirements.txt"
+  if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then
+    info "GPU NVIDIA detectada: instalando librerías CUDA 12/cuDNN para subtítulos IA ultrarrápidos..."
+    "$DIR/python/venv/bin/python" -m pip install --upgrade nvidia-cublas-cu12 nvidia-cudnn-cu12 || warn "No se pudieron instalar librerías CUDA pip; se usará CPU automáticamente."
+  fi
   ok "Motor de subtítulos IA (Faster-Whisper) instalado."
 fi
 
