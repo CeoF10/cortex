@@ -2,6 +2,8 @@ import React, { useRef, useEffect, useState, useMemo, memo } from 'react';
 
 // Cache global en memoria para no recalcular ondas de sonido del mismo archivo
 const globalWaveformCache = new Map();
+// Deduplicación de peticiones en vuelo: si un video se divide en 20 clips, FFmpeg se ejecuta UNA sola vez
+const globalWaveformInFlight = new Map();
 
 // Ancho máximo por canvas para evitar exceder el límite de textura GPU (16384px)
 const CHUNK_WIDTH = 1200;
@@ -111,7 +113,9 @@ function AudioWaveformComponent({
   zoom,
   height = 44,
   color = '#00F0FF',
-  muted = false
+  muted = false,
+  visibleStartPx = 0,
+  visibleEndPx = Infinity
 }) {
   const [realPeaks, setRealPeaks] = useState(() => {
     return clip?.path && globalWaveformCache.has(clip.path)
@@ -121,23 +125,39 @@ function AudioWaveformComponent({
 
   const totalWidth = Math.max(10, Math.floor(clip.duration * zoom));
 
-  // Cargar ondas de sonido reales mediante FFmpeg
+  // Cargar ondas de sonido reales mediante FFmpeg (deduplicado por archivo)
   useEffect(() => {
-    if (!clip?.path) return;
-    if (globalWaveformCache.has(clip.path)) {
-      setRealPeaks(globalWaveformCache.get(clip.path));
+    const filePath = clip?.path;
+    if (!filePath) return;
+    if (globalWaveformCache.has(filePath)) {
+      setRealPeaks(globalWaveformCache.get(filePath));
       return;
     }
 
     let isMounted = true;
     if (window.cortexAPI?.getWaveform) {
-      window.cortexAPI.getWaveform(clip.path).then((peaks) => {
-        if (!isMounted) return;
-        if (peaks && peaks.length > 0) {
-          globalWaveformCache.set(clip.path, peaks);
+      let req = globalWaveformInFlight.get(filePath);
+      if (!req) {
+        req = window.cortexAPI
+          .getWaveform(filePath)
+          .then((peaks) => {
+            if (peaks && peaks.length > 0) {
+              globalWaveformCache.set(filePath, peaks);
+              return peaks;
+            }
+            return null;
+          })
+          .catch(() => null)
+          .finally(() => {
+            globalWaveformInFlight.delete(filePath);
+          });
+        globalWaveformInFlight.set(filePath, req);
+      }
+      req.then((peaks) => {
+        if (isMounted && peaks && peaks.length > 0) {
           setRealPeaks(peaks);
         }
-      }).catch(() => {});
+      });
     }
 
     return () => {
@@ -145,11 +165,16 @@ function AudioWaveformComponent({
     };
   }, [clip?.path]);
 
-  // Dividir en chunks para evitar límites de textura GPU en HTML5 Canvas
-  const numChunks = Math.max(1, Math.ceil(totalWidth / CHUNK_WIDTH));
+  // Dividir en chunks y renderizar SOLO los bloques visibles en pantalla (evita 45+ canvases en clips de 15 min)
+  const firstChunk = Math.max(0, Math.floor(Math.max(0, visibleStartPx) / CHUNK_WIDTH));
+  const lastChunk = Math.min(
+    Math.max(0, Math.ceil(totalWidth / CHUNK_WIDTH) - 1),
+    Number.isFinite(visibleEndPx) ? Math.floor(Math.max(0, visibleEndPx) / CHUNK_WIDTH) : Math.ceil(totalWidth / CHUNK_WIDTH) - 1
+  );
+
   const chunks = useMemo(() => {
     const list = [];
-    for (let i = 0; i < numChunks; i++) {
+    for (let i = firstChunk; i <= lastChunk; i++) {
       const chunkStartX = i * CHUNK_WIDTH;
       const chunkWidth = Math.min(CHUNK_WIDTH, totalWidth - chunkStartX);
       if (chunkWidth > 0) {
@@ -161,7 +186,7 @@ function AudioWaveformComponent({
       }
     }
     return list;
-  }, [totalWidth, numChunks]);
+  }, [totalWidth, firstChunk, lastChunk]);
 
   return (
     <div
@@ -189,16 +214,24 @@ function AudioWaveformComponent({
 }
 
 // Comparador estricto: mover el clip en el eje X (clip.start) NO redibuja ninguna onda de sonido
-const AudioWaveform = memo(AudioWaveformComponent, (prev, next) => (
-  prev.zoom === next.zoom &&
-  prev.height === next.height &&
-  prev.color === next.color &&
-  prev.muted === next.muted &&
-  prev.clip?.id === next.clip?.id &&
-  prev.clip?.path === next.clip?.path &&
-  prev.clip?.duration === next.clip?.duration &&
-  (prev.clip?.offset || 0) === (next.clip?.offset || 0) &&
-  (prev.clip?.speed || 1) === (next.clip?.speed || 1)
-));
+const AudioWaveform = memo(AudioWaveformComponent, (prev, next) => {
+  const prevFirst = Math.max(0, Math.floor(Math.max(0, prev.visibleStartPx || 0) / CHUNK_WIDTH));
+  const nextFirst = Math.max(0, Math.floor(Math.max(0, next.visibleStartPx || 0) / CHUNK_WIDTH));
+  const prevLast = Number.isFinite(prev.visibleEndPx) ? Math.floor(Math.max(0, prev.visibleEndPx) / CHUNK_WIDTH) : -1;
+  const nextLast = Number.isFinite(next.visibleEndPx) ? Math.floor(Math.max(0, next.visibleEndPx) / CHUNK_WIDTH) : -1;
+  return (
+    prev.zoom === next.zoom &&
+    prev.height === next.height &&
+    prev.color === next.color &&
+    prev.muted === next.muted &&
+    prevFirst === nextFirst &&
+    prevLast === nextLast &&
+    prev.clip?.id === next.clip?.id &&
+    prev.clip?.path === next.clip?.path &&
+    prev.clip?.duration === next.clip?.duration &&
+    (prev.clip?.offset || 0) === (next.clip?.offset || 0) &&
+    (prev.clip?.speed || 1) === (next.clip?.speed || 1)
+  );
+});
 
 export default AudioWaveform;

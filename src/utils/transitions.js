@@ -23,9 +23,10 @@ function getScratch(key, w, h) {
 }
 
 // Ruido fino para "Disolver" (misma semilla en cada frame para evitar parpadeos)
-const NOISE_W = 320;
-const NOISE_H = 180;
+const NOISE_W = 240;
+const NOISE_H = 135;
 let noiseValues = null;
+let noiseImageData = null;
 function getNoise() {
   if (!noiseValues) {
     noiseValues = new Float32Array(NOISE_W * NOISE_H);
@@ -101,7 +102,10 @@ const RENDERERS = {
     const k = smooth(p);
     const mask = getScratch('dissolve_mask', NOISE_W, NOISE_H);
     const mctx = mask.getContext('2d');
-    const img = mctx.createImageData(NOISE_W, NOISE_H);
+    if (!noiseImageData || noiseImageData.width !== NOISE_W || noiseImageData.height !== NOISE_H) {
+      noiseImageData = mctx.createImageData(NOISE_W, NOISE_H);
+    }
+    const img = noiseImageData;
     const noise = getNoise();
     for (let i = 0; i < noise.length; i++) {
       // Transición suave por grano fino en lugar de bloques duros

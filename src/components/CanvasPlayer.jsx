@@ -16,6 +16,24 @@ import { normalizeMediaUrl } from '../utils/mediaUrl';
 import { drawTransition, getLayerCanvas } from '../utils/transitions';
 import { getClipFilterParams, buildCssFilter, vignetteDarkness, getTrackTransitions } from '../../shared/effects.mjs';
 
+const MAX_ACTIVE_VIDEO_ELEMENTS = 6;
+const MAX_ACTIVE_AUDIO_ELEMENTS = 6;
+const MEDIA_POOL_BUCKET_SEC = 4;
+
+function releaseMediaElement(el) {
+  if (!el) return;
+  if (typeof el.pause === 'function') {
+    try { el.pause(); } catch {}
+  }
+  if (el.tagName === 'VIDEO' || el.tagName === 'AUDIO') {
+    try {
+      el.removeAttribute('src');
+      el.load();
+    } catch {}
+  }
+  if (el.parentNode) el.parentNode.removeChild(el);
+}
+
 export default function CanvasPlayer({
   currentTime,
   setCurrentTime,
@@ -65,6 +83,51 @@ export default function CanvasPlayer({
     return tracks.flatMap((t) => t.clips);
   }, [tracks]);
 
+  // Ventana deslizante cuantizada cada 4s: evita abrir decenas de pipelines GStreamer/NVDEC a la vez
+  // en videos largos (15+ min con múltiples cortes), previniendo lentitud y bloqueos de WebKitWebProcess.
+  const mediaBucket = Math.floor(Math.max(0, currentTime) / MEDIA_POOL_BUCKET_SEC);
+
+  const windowedClips = useMemo(() => {
+    const center = mediaBucket * MEDIA_POOL_BUCKET_SEC + MEDIA_POOL_BUCKET_SEC / 2;
+    const winStart = mediaBucket * MEDIA_POOL_BUCKET_SEC - 4;
+    const winEnd = mediaBucket * MEDIA_POOL_BUCKET_SEC + 14;
+    const imgStart = winStart - 30;
+    const imgEnd = winEnd + 30;
+
+    const distToCenter = (c) => {
+      const end = c.start + c.duration;
+      if (center >= c.start && center <= end) return 0;
+      return center < c.start ? c.start - center : center - end;
+    };
+
+    const videos = [];
+    const audios = [];
+    const images = [];
+
+    for (let i = 0; i < allClips.length; i++) {
+      const c = allClips[i];
+      const end = c.start + c.duration;
+      if (c.type === 'video') {
+        if (end >= winStart && c.start <= winEnd) videos.push(c);
+      } else if (c.type === 'audio') {
+        if (end >= winStart && c.start <= winEnd) audios.push(c);
+      } else if (c.type === 'image') {
+        if (end >= imgStart && c.start <= imgEnd) images.push(c);
+      }
+    }
+
+    if (videos.length > MAX_ACTIVE_VIDEO_ELEMENTS) {
+      videos.sort((a, b) => distToCenter(a) - distToCenter(b));
+      videos.length = MAX_ACTIVE_VIDEO_ELEMENTS;
+    }
+    if (audios.length > MAX_ACTIVE_AUDIO_ELEMENTS) {
+      audios.sort((a, b) => distToCenter(a) - distToCenter(b));
+      audios.length = MAX_ACTIVE_AUDIO_ELEMENTS;
+    }
+
+    return [...videos, ...audios, ...images];
+  }, [allClips, mediaBucket]);
+
   // Índice clip -> pista silenciada, para no buscar la pista de cada clip en cada frame
   const mutedClipIds = useMemo(() => {
     const ids = new Set();
@@ -86,16 +149,25 @@ export default function CanvasPlayer({
     }
   }, [aspectRatio]);
 
-  // Carga y precalentamiento de elementos multimedia
+  // Liberar todos los pipelines multimedia al desmontar el reproductor (ej. al volver a Inicio)
+  useEffect(() => {
+    const map = mediaElementsRef.current;
+    return () => {
+      const unique = new Set(map.values());
+      map.clear();
+      unique.forEach(releaseMediaElement);
+    };
+  }, []);
+
+  // Carga y precalentamiento acotado de elementos multimedia (solo los cercanos al cabezal)
   useEffect(() => {
     const map = mediaElementsRef.current;
     const activeKeys = new Set();
 
-    allClips.forEach((clip) => {
+    windowedClips.forEach((clip) => {
       const src = normalizeMediaUrl(clip.url, clip.path);
       if (!src) return;
       activeKeys.add(clip.id);
-      activeKeys.add(src);
 
       if (!map.has(clip.id)) {
         if (clip.type === 'video') {
@@ -122,6 +194,19 @@ export default function CanvasPlayer({
             if (v.duration && isFinite(v.duration) && onUpdateClipDuration) {
               onUpdateClipDuration(clip.id, v.duration);
             }
+            // Posicionar en el frame exacto del cabezal (o en el offset inicial si aún no llega)
+            const cur = currentTimeRef.current;
+            const speed = Number(clip.speed) > 0 ? Number(clip.speed) : 1;
+            const initOffset = Number(clip.offset) || 0;
+            const desired =
+              cur >= clip.start && cur < clip.start + clip.duration
+                ? (cur - clip.start) * speed + initOffset
+                : initOffset;
+            if (desired > 0.05 && v.paused) {
+              try {
+                v.currentTime = Math.min(desired, Math.max(0, (v.duration || desired) - 0.02));
+              } catch {}
+            }
           };
           // En pausa el canvas/video se sincroniza cuando el frame pedido ya está decodificado
           const repaintIfPaused = () => {
@@ -131,7 +216,6 @@ export default function CanvasPlayer({
           v.addEventListener('canplay', repaintIfPaused);
           v.addEventListener('seeked', repaintIfPaused);
           map.set(clip.id, v);
-          map.set(src, v);
         } else if (clip.type === 'audio') {
           const a = document.createElement('audio');
           a.crossOrigin = 'anonymous';
@@ -144,7 +228,6 @@ export default function CanvasPlayer({
             }
           };
           map.set(clip.id, a);
-          map.set(src, a);
         } else if (clip.type === 'image') {
           const img = new Image();
           if (src.startsWith('http://') || src.startsWith('https://') || src.startsWith('media://')) {
@@ -170,13 +253,6 @@ export default function CanvasPlayer({
           img.onerror = () => console.warn('Error cargando imagen en canvas:', src);
           img.src = src;
           map.set(clip.id, img);
-          map.set(src, img);
-          if (clip.path) {
-            map.set(clip.path, img);
-          }
-          if (clip.url) {
-            map.set(clip.url, img);
-          }
           if (img.complete) {
             renderFrameRef.current?.();
           }
@@ -189,7 +265,7 @@ export default function CanvasPlayer({
       }
     });
 
-    // Limpiar clips obsoletos para no acumular memoria ni nodos <video> huérfanos en el DOM
+    // Liberar pipelines GStreamer/NVDEC fuera de la ventana activa inmediatamente
     const removedEls = new Set();
     for (const [key, el] of map.entries()) {
       if (!activeKeys.has(key)) {
@@ -201,12 +277,11 @@ export default function CanvasPlayer({
       const stillReferenced = new Set(map.values());
       removedEls.forEach((el) => {
         if (!stillReferenced.has(el)) {
-          if (typeof el.pause === 'function') el.pause();
-          if (el.parentNode) el.parentNode.removeChild(el);
+          releaseMediaElement(el);
         }
       });
     }
-  }, [allClips, onUpdateClipDuration]);
+  }, [windowedClips, onUpdateClipDuration]);
 
   // Sincronización de mute
   useEffect(() => {
@@ -245,7 +320,7 @@ export default function CanvasPlayer({
     if (!win) return null;
     const offset = clip.offset || 0;
     const speed = Number(clip.speed) > 0 ? Number(clip.speed) : 1;
-    if (win.before !== undefined && t >= win.before - 0.6 && t < clip.start) return offset;
+    if (win.before !== undefined && t >= win.before - 1.5 && t < clip.start) return offset;
     const end = clip.start + clip.duration;
     if (win.after !== undefined && t >= end && t < win.after) return offset + Math.max(0, clip.duration * speed - 0.04);
     return null;
@@ -274,10 +349,6 @@ export default function CanvasPlayer({
           mediaEl.onerror = () => console.warn('Error cargando imagen:', src);
           mediaEl.src = src;
           map.set(clip.id, mediaEl);
-          map.set(src, mediaEl);
-          if (clip.path) {
-            map.set(clip.path, mediaEl);
-          }
         }
       } else if (!mediaEl.complete) {
         mediaEl.onload = () => renderFrameRef.current?.();
@@ -525,6 +596,9 @@ export default function CanvasPlayer({
     }
 
     // 1b. Canvas auxiliar (solo para transiciones activas de 0.8s o clips con viñeta individual)
+    // En WebKitGTK el canvas 2D corre en CPU/Cairo: usar resolución de vista previa (máx. 720px)
+    // reduce ~7x los píxeles copiados por frame y hace las transiciones fluidas a 60 FPS
+    // (el texto/subtítulos siguen a 1080p en overlayCanvas y la exportación FFmpeg a resolución nativa).
     const supportsCtxFilter = typeof ctx.filter === 'string';
     if (canvasItems.length === 0) {
       if (hadMainCanvasContentRef.current) {
@@ -535,11 +609,14 @@ export default function CanvasPlayer({
     } else {
       // Ordenar de abajo (trackIndex mayor) hacia arriba (trackIndex menor)
       canvasItems.sort((a, b) => b.trackIndex - a.trackIndex);
-      if (canvas.width !== width || canvas.height !== height) {
-        canvas.width = width;
-        canvas.height = height;
+      const previewScale = Math.min(1, 720 / Math.max(width, height));
+      const fxW = Math.max(2, Math.round((width * previewScale) / 2) * 2);
+      const fxH = Math.max(2, Math.round((height * previewScale) / 2) * 2);
+      if (canvas.width !== fxW || canvas.height !== fxH) {
+        canvas.width = fxW;
+        canvas.height = fxH;
       }
-      ctx.clearRect(0, 0, width, height);
+      ctx.clearRect(0, 0, fxW, fxH);
 
       const canvasCssStack = [];
       let topCanvasTrack = totalTracks;
@@ -548,7 +625,7 @@ export default function CanvasPlayer({
         const item = canvasItems[i];
         if (item.trackIndex < topCanvasTrack) topCanvasTrack = item.trackIndex;
         if (item.clip) {
-          drawVisualClip(ctx, item.clip, time, width, height);
+          drawVisualClip(ctx, item.clip, time, fxW, fxH);
           if (!supportsCtxFilter) {
             const clipFilter = buildCssFilter(getClipFilterParams(item.clip));
             if (clipFilter !== 'none') canvasCssStack.push(clipFilter);
@@ -556,16 +633,16 @@ export default function CanvasPlayer({
           continue;
         }
         const { from, to, cut, duration, type } = item.tr;
-        const layerA = getLayerCanvas('a', width, height);
-        const layerB = getLayerCanvas('b', width, height);
+        const layerA = getLayerCanvas('a', fxW, fxH);
+        const layerB = getLayerCanvas('b', fxW, fxH);
         const actx = layerA.getContext('2d');
         const bctx = layerB.getContext('2d');
-        actx.clearRect(0, 0, width, height);
-        bctx.clearRect(0, 0, width, height);
-        drawVisualClip(actx, from, Math.min(time, from.start + from.duration - 0.001), width, height);
-        drawVisualClip(bctx, to, Math.max(time, to.start), width, height);
+        actx.clearRect(0, 0, fxW, fxH);
+        bctx.clearRect(0, 0, fxW, fxH);
+        drawVisualClip(actx, from, Math.min(time, from.start + from.duration - 0.001), fxW, fxH);
+        drawVisualClip(bctx, to, Math.max(time, to.start), fxW, fxH);
         const progress = (time - (cut - duration / 2)) / duration;
-        drawTransition(ctx, type, layerA, layerB, progress, width, height);
+        drawTransition(ctx, type, layerA, layerB, progress, fxW, fxH);
       }
 
       canvasCssStack.push(...getAboveFilterCss(topCanvasTrack));
@@ -960,9 +1037,14 @@ export default function CanvasPlayer({
             el.pause();
           }
           // Congelar el primer/último frame si el clip participa en una transición
+          // (evitar seek hacia atrás cuando el clip saliente acaba de terminar, que traba GStreamer H.264)
           const held = getHeldMediaTime(clip, curTime);
-          if (held !== null && Math.abs(el.currentTime - held) > 0.08) {
-            try { el.currentTime = held; } catch {}
+          if (held !== null) {
+            const isAfterEnd = curTime >= clip.start + clip.duration;
+            const alreadyAtEnd = isAfterEnd && Math.abs(el.currentTime - held) < 0.25;
+            if (!alreadyAtEnd && Math.abs(el.currentTime - held) > 0.12) {
+              try { el.currentTime = held; } catch {}
+            }
           }
         }
       });

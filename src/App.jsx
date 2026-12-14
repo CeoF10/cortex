@@ -176,6 +176,8 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [zoom, setZoom] = useState(60);
   const [selectedClipId, setSelectedClipId] = useState(null);
+  const [draggingTransition, setDraggingTransition] = useState(null);
+  const transitionGhostRef = useRef(null);
   const [activeThemeId, setActiveThemeId] = useState('theme_blue_electric');
   const [activeBgMode, setActiveBgMode] = useState('black');
 
@@ -435,9 +437,10 @@ export default function App() {
     return tracks.reduce((acc, t) => acc + t.clips.length, 0);
   }, [tracks]);
 
-  // Guardar cambios del proyecto activo
+  // Sincronizar cambios del proyecto activo con debounce (evita doble re-render a 60 FPS durante arrastres/recortes)
   useEffect(() => {
-    if (viewMode === 'editor' && currentProjectId) {
+    if (viewMode !== 'editor' || !currentProjectId) return;
+    const timer = setTimeout(() => {
       const projectThumbnail =
         tracks.flatMap((t) => t.clips).find((c) => c.thumbnail)?.thumbnail ||
         mediaPool.find((m) => m.thumbnail)?.thumbnail ||
@@ -458,7 +461,8 @@ export default function App() {
           };
         })
       );
-    }
+    }, 250);
+    return () => clearTimeout(timer);
   }, [projectName, aspectRatio, mediaPool, tracks, totalDuration, totalClipCount, viewMode, currentProjectId]);
 
   // Crear nuevo proyecto
@@ -541,12 +545,37 @@ export default function App() {
     }
   };
 
-  // Volver a la pantalla de proyectos
+  // Volver a la pantalla de proyectos (asegura sincronizar los últimos cambios antes de guardar)
   const handleGoHome = useCallback(() => {
     setIsPlaying(false);
+    const activeId = currentProjectIdRef.current;
+    if (activeId) {
+      const latestTracks = tracksRef.current;
+      const projectThumbnail =
+        latestTracks.flatMap((t) => t.clips).find((c) => c.thumbnail)?.thumbnail ||
+        mediaPool.find((m) => m.thumbnail)?.thumbnail ||
+        null;
+      const synced = projectsRef.current.map((p) =>
+        p.id === activeId
+          ? {
+              ...p,
+              name: projectName,
+              aspectRatio,
+              mediaPool,
+              tracks: latestTracks,
+              totalDuration,
+              clipCount: totalClipCount,
+              thumbnail: projectThumbnail,
+              updatedAt: new Date().toISOString()
+            }
+          : p
+      );
+      projectsRef.current = synced;
+      setProjects(synced);
+    }
     persistProjects();
     setViewMode('home');
-  }, [persistProjects]);
+  }, [aspectRatio, mediaPool, persistProjects, projectName, totalClipCount, totalDuration]);
 
   // Completar metadatos de los archivos importados. El proceso principal ya calcula la
   // duración con ffprobe, así que aquí solo se generan miniaturas (en paralelo).
@@ -1400,13 +1429,63 @@ export default function App() {
   const transitionTargetKey = transitionTarget ? `${transitionTarget.prev.id}>${transitionTarget.clip.id}` : '';
   const stableTransitionTarget = useMemo(() => transitionTarget, [transitionTargetKey, transitionTarget?.clip, transitionTarget?.prev]);
 
-  const handleApplyTransition = useCallback((type) => {
-    if (!stableTransitionTarget) return;
-    const { clip } = stableTransitionTarget;
-    updateClipById(clip.id, {
-      transition: { type, duration: clip.transition?.duration ?? DEFAULT_TRANSITION_DURATION }
-    });
-  }, [stableTransitionTarget, updateClipById]);
+  const handleDropTransitionToCut = useCallback((targetClipId, type, sourceClipId = null, customDuration = null, snapStart = null) => {
+    if (!targetClipId || !type) return;
+    updateTracks((prev) =>
+      prev.map((t) => ({
+        ...t,
+        clips: t.clips.map((c) => {
+          if (sourceClipId && sourceClipId !== targetClipId && c.id === sourceClipId) {
+            return { ...c, transition: null };
+          }
+          if (c.id === targetClipId) {
+            return {
+              ...c,
+              start: typeof snapStart === 'number' && Number.isFinite(snapStart) ? Math.max(0, snapStart) : c.start,
+              transition: {
+                type,
+                duration: customDuration ?? c.transition?.duration ?? DEFAULT_TRANSITION_DURATION
+              }
+            };
+          }
+          return c;
+        })
+      }))
+    );
+    setSelectedClipId(targetClipId);
+  }, [updateTracks]);
+
+  const handleClearDraggingTransition = useCallback(() => {
+    setDraggingTransition(null);
+  }, []);
+
+  // Mover el fantasma visual de transición directamente en el DOM (0 re-renders de React durante el arrastre)
+  useEffect(() => {
+    if (!draggingTransition) return;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.cursor = 'grabbing';
+    if (transitionGhostRef.current) {
+      transitionGhostRef.current.style.transform = `translate3d(${Math.round(draggingTransition.x + 12)}px, ${Math.round(draggingTransition.y - 14)}px, 0)`;
+    }
+
+    const onMove = (e) => {
+      if (transitionGhostRef.current) {
+        transitionGhostRef.current.style.transform = `translate3d(${Math.round(e.clientX + 12)}px, ${Math.round(e.clientY - 14)}px, 0)`;
+      }
+    };
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setDraggingTransition(null);
+      }
+    };
+    window.addEventListener('mousemove', onMove, { passive: true });
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [draggingTransition]);
 
   const handleRemoveTransition = useCallback(() => {
     if (!stableTransitionTarget) return;
@@ -1515,9 +1594,9 @@ export default function App() {
           onAddFilterToTimeline={handleAddFilterToTimeline}
           onApplyFilterToAll={handleApplyFilterToAll}
           transitionTarget={stableTransitionTarget}
-          onApplyTransition={handleApplyTransition}
           onRemoveTransition={handleRemoveTransition}
           onChangeTransitionDuration={handleChangeTransitionDuration}
+          onTransitionDragStart={setDraggingTransition}
         />
 
         <CanvasPlayer
@@ -1558,7 +1637,24 @@ export default function App() {
         onDropFilterToTrack={handleAddFilterToTimeline}
         onDropFilesToTrack={handleDropFilesToTrack}
         onRemoveClipTransition={handleRemoveClipTransition}
+        draggingTransition={draggingTransition}
+        onStartTransitionDrag={setDraggingTransition}
+        onDropTransitionToCut={handleDropTransitionToCut}
+        onClearDraggingTransition={handleClearDraggingTransition}
       />
+
+      {draggingTransition && (
+        <div
+          ref={transitionGhostRef}
+          style={{
+            transform: `translate3d(${Math.round(draggingTransition.x + 12)}px, ${Math.round(draggingTransition.y - 14)}px, 0)`
+          }}
+          className="fixed top-0 left-0 z-[120] pointer-events-none px-2.5 py-1 rounded-full bg-cyan-400 text-black text-[11px] font-extrabold shadow-xl border border-white/80 flex items-center space-x-1.5 will-change-transform"
+        >
+          <span>⇄</span>
+          <span>{draggingTransition.name}</span>
+        </div>
+      )}
 
       {/* Modales */}
       <AutoSubtitleModal

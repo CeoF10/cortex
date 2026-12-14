@@ -189,8 +189,9 @@ function TransitionThumb({ type }) {
     return () => cancelAnimationFrame(animRef.current);
   }, [type]);
 
-  // Animación en bucle al pasar el ratón
-  const start = () => {
+  // Animación en bucle al pasar el ratón (se omite si el usuario está arrastrando)
+  const start = (e) => {
+    if (e && e.buttons !== 0) return;
     const t0 = performance.now();
     const loop = (now) => {
       const cycle = ((now - t0) / 1400) % 1.3;
@@ -211,6 +212,7 @@ function TransitionThumb({ type }) {
       width={THUMB_W}
       height={THUMB_H}
       onMouseEnter={start}
+      onMouseDown={stop}
       onMouseLeave={stop}
       className="w-full h-full block"
     />
@@ -219,15 +221,47 @@ function TransitionThumb({ type }) {
 
 export const TransitionsTab = memo(function TransitionsTab({
   transitionTarget,
-  onApplyTransition,
   onRemoveTransition,
-  onChangeTransitionDuration
+  onChangeTransitionDuration,
+  onTransitionDragStart
 }) {
   const current = transitionTarget?.clip.transition || null;
   const duration = current?.duration ?? DEFAULT_TRANSITION_DURATION;
   const maxDuration = transitionTarget
     ? Math.max(0.1, Math.min(MAX_TRANSITION_DURATION, transitionTarget.clip.duration, transitionTarget.prev.duration))
     : MAX_TRANSITION_DURATION;
+
+  // Arrastre por puntero propio (sin HTML5 DnD nativo de WebKitGTK/Wayland, 60 FPS instantáneo y sin clics accidentales)
+  const handleTileMouseDown = (e, tr) => {
+    if (e.button !== 0 || !onTransitionDragStart) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+
+    function cleanup() {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    }
+
+    function onMove(moveEvent) {
+      if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) >= 4) {
+        cleanup();
+        onTransitionDragStart({
+          id: tr.id,
+          name: tr.name,
+          x: moveEvent.clientX,
+          y: moveEvent.clientY
+        });
+      }
+    }
+
+    function onUp() {
+      cleanup();
+    }
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   return (
     <div className="flex-1 flex flex-col p-3 overflow-y-auto gap-3">
@@ -236,15 +270,15 @@ export const TransitionsTab = memo(function TransitionsTab({
           <Layers className="w-3.5 h-3.5 text-cyan-400" />
           <span>Transiciones ({TRANSITIONS.length})</span>
         </div>
-        {transitionTarget ? (
+        {current && transitionTarget ? (
           <TabHint>
-            Corte entre «{transitionTarget.prev.name || 'clip'}» y «{transitionTarget.clip.name || 'clip'}». Pasa el
-            ratón sobre una transición para verla.
+            Transición activa entre «{transitionTarget.prev.name || 'clip'}» y «{transitionTarget.clip.name || 'clip'}».
+            Arrastra otra transición sobre cualquier corte para aplicarla o reemplazarla.
           </TabHint>
         ) : (
           <TabHint>
-            Coloca dos videos o imágenes seguidos en la misma pista y selecciona el segundo (o pon el cabezal cerca
-            del corte) para añadir una transición.
+            Arrastra una transición y suéltala sobre el corte entre dos videos o fotos en la línea de tiempo. Pasa el
+            ratón para previsualizarla.
           </TabHint>
         )}
 
@@ -282,16 +316,13 @@ export const TransitionsTab = memo(function TransitionsTab({
           return (
             <div
               key={tr.id}
-              role="button"
-              tabIndex={0}
-              aria-disabled={!transitionTarget}
-              onClick={() => transitionTarget && onApplyTransition(tr.id)}
-              onKeyDown={(e) => e.key === 'Enter' && transitionTarget && onApplyTransition(tr.id)}
-              className={`min-w-0 flex flex-col gap-1 ${transitionTarget ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}
+              onMouseDown={(e) => handleTileMouseDown(e, tr)}
+              title={`Arrastra «${tr.name}» al corte entre dos videos o imágenes`}
+              className="min-w-0 flex flex-col gap-1 cursor-grab active:cursor-grabbing select-none"
             >
               <div
                 className={`relative w-full aspect-video rounded-md overflow-hidden border-2 bg-black transition-colors ${
-                  isActive ? 'border-cyan-400' : 'border-transparent hover:border-[#3a4a55]'
+                  isActive ? 'border-cyan-400' : 'border-transparent hover:border-cyan-400/70'
                 }`}
               >
                 <TransitionThumb type={tr.id} />

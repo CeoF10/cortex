@@ -74,9 +74,9 @@ function MediaPanel({
   onAddFilterToTimeline,
   onApplyFilterToAll,
   transitionTarget,
-  onApplyTransition,
   onRemoveTransition,
-  onChangeTransitionDuration
+  onChangeTransitionDuration,
+  onTransitionDragStart
 }) {
   const [mediaFilter, setMediaFilter] = useState('all');
   const [mediaSource, setMediaSource] = useState('project'); // 'project' | 'kit'
@@ -630,9 +630,9 @@ function MediaPanel({
       {activeTab === 'transitions' && (
         <TransitionsTab
           transitionTarget={transitionTarget}
-          onApplyTransition={onApplyTransition}
           onRemoveTransition={onRemoveTransition}
           onChangeTransitionDuration={onChangeTransitionDuration}
+          onTransitionDragStart={onTransitionDragStart}
         />
       )}
     </div>

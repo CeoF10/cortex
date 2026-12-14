@@ -264,6 +264,31 @@ export function getTrackTransitions(track) {
 }
 
 /**
+ * Todos los cortes válidos entre dos clips visuales consecutivos de una pista
+ * donde se puede soltar una transición (permite cerrar pequeños huecos <= maxGap al soltar).
+ */
+export function getTrackCutPoints(track, maxGap = 0.5) {
+  const clips = (track?.clips || []).filter(isTransitionableClip).slice().sort((a, b) => a.start - b.start);
+  const cuts = [];
+  for (let i = 1; i < clips.length; i++) {
+    const prev = clips[i - 1];
+    const to = clips[i];
+    const prevEnd = Math.round((prev.start + prev.duration) * 100) / 100;
+    const gap = to.start - prevEnd;
+    if (gap < -ADJACENT_EPSILON || gap > maxGap) continue;
+    cuts.push({
+      from: prev,
+      to,
+      cut: to.start,
+      snapStart: prevEnd,
+      needsSnap: Math.abs(gap) > ADJACENT_EPSILON,
+      hasTransition: Boolean(to.transition && TRANSITION_BY_ID.has(to.transition.type))
+    });
+  }
+  return cuts;
+}
+
+/**
  * Clip anterior adyacente (misma pista) al que se puede encadenar una transición.
  */
 export function findPreviousAdjacentClip(track, clip) {
