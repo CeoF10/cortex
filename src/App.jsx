@@ -9,7 +9,7 @@ import AutoSubtitleModal from './components/AutoSubtitleModal';
 import ExportModal from './components/ExportModal';
 import { SUBTITLE_THEMES, SUBTITLE_BG_MODES } from './utils/presets';
 import { isTypingTarget } from './utils/dom';
-import { normalizeMediaUrl } from './utils/mediaUrl';
+import { normalizeMediaUrl, normalizeThumbnailUrl } from './utils/mediaUrl';
 import { getClipTrackCategory, getTrackCategory, isTrackCompatibleWithType } from './utils/tracks';
 import { FILTER_PRESETS, findPreviousAdjacentClip, isTransitionableClip, DEFAULT_TRANSITION_DURATION } from '../shared/effects.mjs';
 
@@ -47,6 +47,7 @@ export function sanitizeProject(p) {
     clips: (t.clips || []).map((c) => ({
       ...c,
       url: normalizeMediaUrl(c.url, c.path),
+      thumbnail: normalizeThumbnailUrl(c.thumbnail, c.path, c.type),
       positionY: (c.type === 'text' && c.isSubtitle && (!c.positionY || c.positionY === 82)) ? 87 : c.positionY
     }))
   }));
@@ -115,9 +116,11 @@ export function sanitizeProject(p) {
 
   return {
     ...p,
+    thumbnail: normalizeThumbnailUrl(p.thumbnail, null, null),
     mediaPool: (p.mediaPool || []).map((m) => ({
       ...m,
-      url: normalizeMediaUrl(m.url, m.path)
+      url: normalizeMediaUrl(m.url, m.path),
+      thumbnail: normalizeThumbnailUrl(m.thumbnail, m.path, m.type)
     })),
     tracks: newTracks
   };
@@ -163,7 +166,11 @@ export default function App() {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          return parsed.map((m) => ({ ...m, url: normalizeMediaUrl(m.url, m.path) }));
+          return parsed.map((m) => ({
+            ...m,
+            url: normalizeMediaUrl(m.url, m.path),
+            thumbnail: normalizeThumbnailUrl(m.thumbnail, m.path, m.type)
+          }));
         }
       }
     } catch {}
@@ -316,7 +323,11 @@ export default function App() {
         if (api.getLibrary) {
           const lib = await api.getLibrary();
           if (!cancelled && Array.isArray(lib) && lib.length > 0) {
-            const normalized = lib.map((m) => ({ ...m, url: normalizeMediaUrl(m.url, m.path) }));
+            const normalized = lib.map((m) => ({
+              ...m,
+              url: normalizeMediaUrl(m.url, m.path),
+              thumbnail: normalizeThumbnailUrl(m.thumbnail, m.path, m.type)
+            }));
             setKitItems(normalized);
             try { localStorage.setItem(KIT_STORAGE_KEY, JSON.stringify(normalized)); } catch {}
           }
@@ -363,7 +374,11 @@ export default function App() {
         if ((kind === 'library' || kind === 'all') && api.getLibrary) {
           const lib = await api.getLibrary().catch(() => null);
           if (!cancelled && Array.isArray(lib)) {
-            const normalized = lib.map((m) => ({ ...m, url: normalizeMediaUrl(m.url, m.path) }));
+            const normalized = lib.map((m) => ({
+              ...m,
+              url: normalizeMediaUrl(m.url, m.path),
+              thumbnail: normalizeThumbnailUrl(m.thumbnail, m.path, m.type)
+            }));
             setKitItems(normalized);
             try { localStorage.setItem(KIT_STORAGE_KEY, JSON.stringify(normalized)); } catch {}
           }
@@ -688,7 +703,7 @@ export default function App() {
         url: normalizeMediaUrl(item.url, item.path),
         duration: item.duration || (item.type === 'image' ? 3 : 30),
         size: item.size || 0,
-        thumbnail: item.thumbnail || null,
+        thumbnail: normalizeThumbnailUrl(item.thumbnail, item.path, item.type),
         addedAt: new Date().toISOString()
       };
       return [kitEntry, ...prev];
@@ -1009,28 +1024,26 @@ export default function App() {
           : -1;
 
       if (targetIdx === -1) {
-        // Evitar encimar textos sobre pistas de video/audio: preferir pista de texto, pista vacía o crear una nueva
+        // Reutilizar una pista de texto existente (que no sea de subtítulos)
         targetIdx = workingTracks.findIndex(
           (t) =>
             t.clips.length > 0 &&
             t.clips.every((c) => c.type === 'text' && !c.isSubtitle)
         );
       }
-      if (targetIdx === -1) {
-        targetIdx = workingTracks.findIndex((t, idx) => idx > 0 && t.clips.length === 0);
-      }
       if (targetIdx === -1 && workingTracks.length > 0 && workingTracks[0].clips.length === 0) {
         targetIdx = 0;
       }
       if (targetIdx === -1) {
-        workingTracks.push({
+        // El texto siempre va encima del video: crear la pista arriba para que sea visible al instante
+        workingTracks.unshift({
           id: 'track_' + Date.now() + '_text',
           name: 'Texto',
           muted: false,
           hidden: false,
           clips: []
         });
-        targetIdx = workingTracks.length - 1;
+        targetIdx = 0;
       }
 
       const targetTrack = workingTracks[targetIdx];

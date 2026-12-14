@@ -868,8 +868,9 @@ export default function Timeline({
     if (pendingScrollAnchorRef.current !== null && scrollContainerRef.current) {
       scrollContainerRef.current.scrollLeft = pendingScrollAnchorRef.current;
       pendingScrollAnchorRef.current = null;
+      syncViewport();
     }
-  }, [zoom]);
+  }, [zoom, syncViewport]);
 
   // Soporte nativo para Zoom (Ctrl + Rueda) y Desplazamiento Horizontal Fluido (Rueda normal)
   useEffect(() => {
@@ -917,7 +918,8 @@ export default function Timeline({
     const calculatedZoom = Math.max(1, Math.min(180, Math.floor((containerWidth / Math.max(5, totalDuration + 2)) * 10) / 10));
     setZoom(calculatedZoom);
     scrollContainerRef.current.scrollLeft = 0;
-  }, [totalDuration, setZoom]);
+    syncViewport();
+  }, [totalDuration, setZoom, syncViewport]);
 
   // Intervalo inteligente de marcas en la regla según el zoom para que nunca se amontonen
   const rulerStep = useMemo(() => {
@@ -942,7 +944,7 @@ export default function Timeline({
       const rect = scrollContainerRef.current.getBoundingClientRect();
       const scrollLeft = scrollContainerRef.current.scrollLeft;
       const clickX = e.clientX - rect.left + scrollLeft;
-      let newTime = Math.max(0, Math.min(timelineDuration, clickX / zoom));
+      let newTime = Math.max(0, Math.min(totalDuration, clickX / zoom));
 
       let snapped = false;
 
@@ -989,7 +991,7 @@ export default function Timeline({
       setIsSnappingPlayhead(snapped);
       setCurrentTime(newTime);
     },
-    [zoom, timelineDuration, isMagnetic, setCurrentTime]
+    [zoom, totalDuration, isMagnetic, setCurrentTime]
   );
 
   // Manejo de playhead en la regla y paneo con clic central (botón de rueda)
@@ -1016,9 +1018,10 @@ export default function Timeline({
   const handleGoToStart = useCallback(() => {
     setCurrentTime(0);
     if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTo({ left: 0, behavior: 'smooth' });
+      scrollContainerRef.current.scrollLeft = 0;
+      syncViewport();
     }
-  }, [setCurrentTime]);
+  }, [setCurrentTime, syncViewport]);
 
   // Navegación instantánea al Final del proyecto (último clip o duración total)
   const handleGoToEnd = useCallback(() => {
@@ -1034,10 +1037,11 @@ export default function Timeline({
 
     if (scrollContainerRef.current) {
       const containerWidth = scrollContainerRef.current.clientWidth;
-      const targetScroll = Math.max(0, targetTime * zoom - containerWidth + 120);
-      scrollContainerRef.current.scrollTo({ left: targetScroll, behavior: 'smooth' });
+      const targetScroll = Math.max(0, targetTime * zoom - containerWidth + 160);
+      scrollContainerRef.current.scrollLeft = targetScroll;
+      syncViewport();
     }
-  }, [tracks, totalDuration, zoom, setCurrentTime]);
+  }, [tracks, totalDuration, zoom, setCurrentTime, syncViewport]);
 
   // Auto-expandir un clip (ej. foto o subtítulo) exactamente hasta el final del audio o video
   const handleAutoExpandToEnd = useCallback((clipToExpand) => {
@@ -1139,8 +1143,54 @@ export default function Timeline({
     const viewWidth = container.clientWidth;
     if (playheadPx > viewLeft + viewWidth - 40 || playheadPx < viewLeft) {
       container.scrollLeft = Math.max(0, playheadPx - 60);
+      syncViewport();
     }
-  }, [currentTime, zoom, isPlaying, isScrubbing]);
+  }, [currentTime, zoom, isPlaying, isScrubbing, syncViewport]);
+
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+
+  // Asegurar que al añadir o seleccionar un clip (ej. Texto nuevo) su pista y posición queden visibles en pantalla
+  useEffect(() => {
+    if (!selectedClipId) return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    let foundTrackIdx = -1;
+    let foundClip = null;
+    const list = tracksRef.current;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i].clips.find((cl) => cl.id === selectedClipId);
+      if (c) {
+        foundTrackIdx = i;
+        foundClip = c;
+        break;
+      }
+    }
+    if (!foundClip || foundTrackIdx === -1) return;
+
+    const headerHeight = 24;
+    const trackHeight = 56;
+    const trackTop = headerHeight + foundTrackIdx * trackHeight;
+    const trackBottom = trackTop + trackHeight;
+    if (trackTop < container.scrollTop + headerHeight) {
+      container.scrollTop = Math.max(0, foundTrackIdx * trackHeight);
+      if (leftSidebarRef.current) leftSidebarRef.current.scrollTop = container.scrollTop;
+    } else if (trackBottom > container.scrollTop + container.clientHeight) {
+      container.scrollTop = Math.max(0, trackBottom - container.clientHeight);
+      if (leftSidebarRef.current) leftSidebarRef.current.scrollTop = container.scrollTop;
+    }
+
+    const curZoom = zoomRef.current;
+    const clipLeft = foundClip.start * curZoom;
+    const clipRight = (foundClip.start + foundClip.duration) * curZoom;
+    const viewLeft = container.scrollLeft;
+    const viewRight = viewLeft + container.clientWidth;
+    if (clipRight < viewLeft + 20 || clipLeft > viewRight - 20) {
+      container.scrollLeft = Math.max(0, clipLeft - container.clientWidth * 0.25);
+      syncViewport();
+    }
+  }, [selectedClipId, syncViewport]);
 
   // Salto inteligente al siguiente corte (clip)
   const handleJumpNextCut = useCallback(() => {
@@ -1160,11 +1210,12 @@ export default function Timeline({
         const currentScroll = scrollContainerRef.current.scrollLeft;
         const width = scrollContainerRef.current.clientWidth;
         if (targetScroll < currentScroll + 50 || targetScroll > currentScroll + width - 50) {
-          scrollContainerRef.current.scrollTo({ left: Math.max(0, targetScroll - width / 2), behavior: 'smooth' });
+          scrollContainerRef.current.scrollLeft = Math.max(0, targetScroll - width / 2);
+          syncViewport();
         }
       }
     }
-  }, [tracks, currentTime, zoom, setCurrentTime]);
+  }, [tracks, currentTime, zoom, setCurrentTime, syncViewport]);
 
   // Salto inteligente al corte anterior (clip)
   const handleJumpPrevCut = useCallback(() => {
@@ -1184,11 +1235,12 @@ export default function Timeline({
         const currentScroll = scrollContainerRef.current.scrollLeft;
         const width = scrollContainerRef.current.clientWidth;
         if (targetScroll < currentScroll + 50 || targetScroll > currentScroll + width - 50) {
-          scrollContainerRef.current.scrollTo({ left: Math.max(0, targetScroll - width / 2), behavior: 'smooth' });
+          scrollContainerRef.current.scrollLeft = Math.max(0, targetScroll - width / 2);
+          syncViewport();
         }
       }
     }
-  }, [tracks, currentTime, zoom, setCurrentTime]);
+  }, [tracks, currentTime, zoom, setCurrentTime, syncViewport]);
 
   // Añadir una nueva pista universal arriba (delante de las capas actuales) o abajo (detrás)
   const handleAddTrack = (position = 'bottom') => {

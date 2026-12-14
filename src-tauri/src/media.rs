@@ -25,6 +25,8 @@ pub struct MediaMetadata {
     pub width: u32,
     pub height: u32,
     pub fps: f64,
+    pub video_codec: String,
+    pub pix_fmt: String,
 }
 
 impl Default for MediaMetadata {
@@ -34,6 +36,8 @@ impl Default for MediaMetadata {
             width: 1920,
             height: 1080,
             fps: 30.0,
+            video_codec: String::new(),
+            pix_fmt: String::new(),
         }
     }
 }
@@ -158,12 +162,24 @@ fn probe_metadata_uncached(file_path: &Path) -> MediaMetadata {
         .and_then(|r| r.as_str())
         .map(parse_frame_rate)
         .unwrap_or(30.0);
+    let video_codec = video_stream
+        .and_then(|v| v.get("codec_name"))
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let pix_fmt = video_stream
+        .and_then(|v| v.get("pix_fmt"))
+        .and_then(|p| p.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
 
     MediaMetadata {
         duration: (duration * 100.0).round() / 100.0,
         width,
         height,
         fps,
+        video_codec,
+        pix_fmt,
     }
 }
 

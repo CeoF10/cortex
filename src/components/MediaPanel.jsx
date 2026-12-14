@@ -15,11 +15,38 @@ import {
   Layers,
   Star,
   FolderOpen,
-  X
+  X,
+  Image as ImageIcon
 } from 'lucide-react';
 import { FiltersTab, TransitionsTab } from './EffectsTabs';
 import { formatDuration } from '../utils/timeFormat';
 import { TEXT_PRESETS, SUBTITLE_THEMES, SUBTITLE_BG_MODES } from '../utils/presets';
+
+const MediaThumbnail = memo(function MediaThumbnail({ item }) {
+  const [failedSrc, setFailedSrc] = useState(null);
+  const src = item.type === 'image' ? (item.url || item.thumbnail) : item.thumbnail;
+
+  if (src && failedSrc !== src) {
+    return (
+      <img
+        src={src}
+        alt={item.name}
+        loading="lazy"
+        decoding="async"
+        draggable={false}
+        onError={() => setFailedSrc(src)}
+        className="w-full h-full object-cover"
+      />
+    );
+  }
+  if (item.type === 'image') {
+    return <ImageIcon className="w-5 h-5 text-cyan-400/70" />;
+  }
+  if (item.type === 'audio') {
+    return <Music className="w-5 h-5 text-gray-300 opacity-80" />;
+  }
+  return <Film className="w-5 h-5 text-cyan-400 opacity-80" />;
+});
 
 const SubtitleListRow = memo(function SubtitleListRow({ sub, isActive, onSelect }) {
   return (
@@ -356,15 +383,7 @@ function MediaPanel({
                   className="group relative bg-[#1c1c23] hover:bg-[#23232c] border border-[#272733] hover:border-cyan-500/50 rounded-lg p-2 flex items-center space-x-2.5 transition-all cursor-grab active:cursor-grabbing"
                 >
                   <div className="w-14 h-11 rounded bg-black/50 overflow-hidden flex-shrink-0 relative flex items-center justify-center border border-white/5">
-                    {item.thumbnail ? (
-                      <img src={item.thumbnail} alt={item.name} draggable={false} className="w-full h-full object-cover" />
-                    ) : item.type === 'image' ? (
-                      <img src={item.url} alt={item.name} draggable={false} className="w-full h-full object-cover" />
-                    ) : item.type === 'audio' ? (
-                      <Music className="w-5 h-5 text-gray-300 opacity-80" />
-                    ) : (
-                      <Film className="w-5 h-5 text-cyan-400 opacity-80" />
-                    )}
+                    <MediaThumbnail item={item} />
 
                     {item.duration && (
                       <span className="absolute bottom-0.5 right-0.5 bg-black/80 text-[9px] font-mono px-1 rounded text-white font-medium">

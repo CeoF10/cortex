@@ -389,16 +389,33 @@ pub fn vignette_angle(amount: f64) -> f64 {
 }
 
 pub fn build_ffmpeg_filter_chain(p: FilterParams, scale_factor: f64) -> Vec<String> {
+    build_ffmpeg_filter_chain_timed(p, scale_factor, None)
+}
+
+pub fn filter_chain_needs_rgb(chain: &[String]) -> bool {
+    chain
+        .iter()
+        .any(|f| f.starts_with("lutrgb=") || f.starts_with("colorchannelmixer="))
+}
+
+pub fn build_ffmpeg_filter_chain_timed(
+    p: FilterParams,
+    scale_factor: f64,
+    enable_expr: Option<&str>,
+) -> Vec<String> {
     let mut chain = Vec::new();
     let has_bright = (p.brightness - 1.0).abs() > 0.001;
     let has_contrast = (p.contrast - 1.0).abs() > 0.001;
+    let enable_suffix = enable_expr
+        .map(|e| format!(":enable='{e}'"))
+        .unwrap_or_default();
 
     if has_bright || has_contrast {
         let expr = format!(
             "clip((clip(val*{:.4}\\,0\\,255)-128)*{:.4}+128\\,0\\,255)",
             p.brightness, p.contrast
         );
-        chain.push(format!("lutrgb=r='{expr}':g='{expr}':b='{expr}'"));
+        chain.push(format!("lutrgb=r='{expr}':g='{expr}':b='{expr}'{enable_suffix}"));
     }
 
     // Combinar todas las transformaciones lineales de color en una sola matriz 3x3 (1 sola pasada en lugar de hasta 4)
@@ -424,18 +441,28 @@ pub fn build_ffmpeg_filter_chain(p: FilterParams, scale_factor: f64) -> Vec<Stri
     }
     if let Some(m) = combined {
         chain.push(format!(
-            "colorchannelmixer=rr={:.5}:rg={:.5}:rb={:.5}:gr={:.5}:gg={:.5}:gb={:.5}:br={:.5}:bg={:.5}:bb={:.5}",
+            "colorchannelmixer=rr={:.5}:rg={:.5}:rb={:.5}:gr={:.5}:gg={:.5}:gb={:.5}:br={:.5}:bg={:.5}:bb={:.5}{enable_suffix}",
             m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]
         ));
     }
     if p.invert >= 0.5 {
-        chain.push("negate".to_string());
+        if let Some(e) = enable_expr {
+            chain.push(format!("negate=enable='{e}'"));
+        } else {
+            chain.push("negate".to_string());
+        }
     }
     if p.blur > 0.01 {
-        chain.push(format!("gblur=sigma={:.2}", p.blur * scale_factor));
+        chain.push(format!(
+            "gblur=sigma={:.2}{enable_suffix}",
+            p.blur * scale_factor
+        ));
     }
     if p.vignette > 0.001 {
-        chain.push(format!("vignette=angle={:.4}", vignette_angle(p.vignette)));
+        chain.push(format!(
+            "vignette=angle={:.4}{enable_suffix}",
+            vignette_angle(p.vignette)
+        ));
     }
     chain
 }

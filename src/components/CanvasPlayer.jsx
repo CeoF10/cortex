@@ -704,7 +704,7 @@ export default function CanvasPlayer({
       }
 
       const animKey = (hasInAnim || hasOutAnim || hasLoopAnim) ? Math.round(relTime * 60) : 's';
-      const sig = `${t.id}|${activeWordIndex}|${animKey}|${t.text || ''}|${t.fontSize || 42}|${t.fontFamily || ''}|${t.color || ''}|${t.highlightColor || ''}|${t.bgColor || ''}|${t.strokeColor || ''}|${t.strokeWidth || 0}|${t.positionY ?? 87}|${t.uppercase ? 1 : 0}|${useKaraoke ? 1 : 0}`;
+      const sig = `${t.id}|${activeWordIndex}|${animKey}|${t.text || ''}|${t.fontSize || 42}|${t.fontFamily || ''}|${t.color || ''}|${t.highlightColor || ''}|${t.bgColor || ''}|${t.strokeColor || ''}|${t.strokeWidth || 0}|${t.positionX ?? 50}|${t.positionY ?? 87}|${t.uppercase ? 1 : 0}|${useKaraoke ? 1 : 0}`;
       return { t, relTime, useKaraoke, words, activeWordIndex, sig };
     });
 
@@ -738,7 +738,7 @@ export default function CanvasPlayer({
         textCtx.font = `bold ${fontSize}px ${t.fontFamily || 'Montserrat, sans-serif'}`;
         textCtx.textBaseline = 'middle';
 
-        const posX = width / 2 + anim.translateX;
+        const posX = width * ((t.positionX !== undefined ? t.positionX : 50) / 100) + anim.translateX;
         const posY = height * ((t.positionY !== undefined ? t.positionY : 87) / 100) + anim.translateY;
 
         textCtx.translate(posX, posY);
@@ -895,19 +895,29 @@ export default function CanvasPlayer({
       });
     } else {
       // Iniciar reproducción de los elementos activos en este instante
+      // Si el cabezal está al final del proyecto, reiniciar limpiamente desde 0:00
+      if (currentTimeRef.current >= totalDuration - 0.05 && totalDuration > 0.1) {
+        currentTimeRef.current = 0;
+        setCurrentTime(0);
+      }
       const curTime = currentTimeRef.current;
       allClips.forEach((clip) => {
         if (clip.type !== 'audio' && clip.type !== 'video') return;
-        const el = mediaElementsRef.current.get(clip.id) || mediaElementsRef.current.get(clip.url);
+        const el = mediaElementsRef.current.get(clip.id);
         if (!el) return;
 
         const speed = Number(clip.speed) > 0 ? Number(clip.speed) : 1;
         const isInside = curTime >= clip.start && curTime < clip.start + clip.duration;
         if (isInside) {
-          let targetTime = (curTime - clip.start) * speed + (clip.offset || 0);
-          if (el.duration && isFinite(el.duration)) {
-            targetTime = Math.min(targetTime, Math.max(0, el.duration - 0.02));
+          const rawTargetTime = (curTime - clip.start) * speed + (clip.offset || 0);
+          const hasFiniteDur = Boolean(el.duration && isFinite(el.duration));
+          // Evitar intentar reproducir si el medio físico ya llegó a su EOF real
+          if (hasFiniteDur && rawTargetTime >= el.duration - 0.04) {
+            return;
           }
+          const targetTime = hasFiniteDur
+            ? Math.min(rawTargetTime, Math.max(0, el.duration - 0.02))
+            : rawTargetTime;
           try {
             if (Math.abs(el.playbackRate - speed) > 0.001) {
               el.playbackRate = speed;
@@ -923,7 +933,7 @@ export default function CanvasPlayer({
         }
       });
     }
-  }, [isPlaying, allClips, isMuted, computeClipVolume]);
+  }, [isPlaying, allClips, isMuted, totalDuration, computeClipVolume, setCurrentTime]);
 
   // Bucle maestro de reproducción limitado a 60 FPS (evita repintar 144/165 veces/s en pantallas de alta tasa)
   useEffect(() => {
@@ -934,18 +944,21 @@ export default function CanvasPlayer({
     let lastPaint = 0;
     // El canvas se pinta a 60 FPS máx., y el estado de React (timeline, contadores) a ~30 FPS
     let lastStateSync = 0;
+    let lastAudioClockEl = null;
+    let lastAudioClockPos = -1;
+    let lastAudioAdvanceAt = performance.now();
     const playableClips = allClips.filter((c) => c.type === 'audio' || c.type === 'video');
     const audioClips = playableClips.filter((c) => c.type === 'audio');
 
     const loop = (now) => {
-      // En pantallas de 120Hz/144Hz/165Hz, limitar el repintado de 1920x1080 a ~60 FPS ahorra >60% de GPU/CPU
+      // En pantallas de 120Hz/144Hz/165Hz, limitar el repintado a ~60 FPS ahorra >60% de GPU/CPU
       if (lastPaint !== 0 && now - lastPaint < 15.5) {
         animId = requestAnimationFrame(loop);
         return;
       }
       lastPaint = now;
 
-      const delta = (now - lastTime) / 1000;
+      const delta = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
       lastTime = now;
 
       let curTime = currentTimeRef.current;
@@ -954,14 +967,35 @@ export default function CanvasPlayer({
       const activeAudioClip = audioClips.find(
         (c) => curTime >= c.start && curTime < c.start + c.duration
       );
-      const activeAudioEl = activeAudioClip 
-        ? (mediaElementsRef.current.get(activeAudioClip.id) || mediaElementsRef.current.get(activeAudioClip.url))
-        : null;
+      const activeAudioEl = activeAudioClip ? mediaElementsRef.current.get(activeAudioClip.id) : null;
 
       const activeAudioSpeed = activeAudioClip && Number(activeAudioClip.speed) > 0 ? Number(activeAudioClip.speed) : 1;
+      let audioClockStalled = false;
+      if (activeAudioEl) {
+        if (activeAudioEl !== lastAudioClockEl || Math.abs(activeAudioEl.currentTime - lastAudioClockPos) > 0.001) {
+          lastAudioClockEl = activeAudioEl;
+          lastAudioClockPos = activeAudioEl.currentTime;
+          lastAudioAdvanceAt = now;
+        } else if (now - lastAudioAdvanceAt > 180) {
+          audioClockStalled = true;
+        }
+      } else {
+        lastAudioClockEl = null;
+      }
+
+      const audioNearEof = Boolean(
+        activeAudioEl &&
+          activeAudioEl.duration &&
+          isFinite(activeAudioEl.duration) &&
+          activeAudioEl.currentTime >= activeAudioEl.duration - 0.05
+      );
+
       const canUseAudioClock =
         activeAudioEl &&
         !activeAudioEl.paused &&
+        !activeAudioEl.ended &&
+        !audioNearEof &&
+        !audioClockStalled &&
         activeAudioEl.readyState >= 2 &&
         Math.abs(activeAudioEl.playbackRate - activeAudioSpeed) < 0.01;
 
@@ -969,7 +1003,7 @@ export default function CanvasPlayer({
         // Reloj maestro guiado por el hardware de sonido (compensado por velocidad del clip)
         curTime = activeAudioClip.start + (activeAudioEl.currentTime - (activeAudioClip.offset || 0)) / activeAudioSpeed;
       } else {
-        // En ausencia de audio o durante buffer, avanzar mediante delta de reloj de alta precisión
+        // En ausencia de audio, durante buffer o al final de pista, avanzar mediante delta de alta precisión
         curTime = curTime + delta;
       }
 
@@ -990,17 +1024,25 @@ export default function CanvasPlayer({
 
       // 2. Control dinámico de clips: arrancar o pausar según posición en la línea de tiempo
       playableClips.forEach((clip) => {
-        const el = mediaElementsRef.current.get(clip.id) || mediaElementsRef.current.get(clip.url);
+        const el = mediaElementsRef.current.get(clip.id);
         if (!el) return;
 
         const speed = Number(clip.speed) > 0 ? Number(clip.speed) : 1;
         const isInside = curTime >= clip.start && curTime < clip.start + clip.duration;
-        let targetMediaTime = (curTime - clip.start) * speed + (clip.offset || 0);
-        if (el.duration && isFinite(el.duration)) {
-          targetMediaTime = Math.min(targetMediaTime, Math.max(0, el.duration - 0.02));
-        }
+        const rawTargetMediaTime = (curTime - clip.start) * speed + (clip.offset || 0);
+        const hasFiniteDur = Boolean(el.duration && isFinite(el.duration));
+        const reachedSourceEof = hasFiniteDur && rawTargetMediaTime >= el.duration - 0.04;
+        const targetMediaTime = hasFiniteDur
+          ? Math.min(rawTargetMediaTime, Math.max(0, el.duration - 0.02))
+          : rawTargetMediaTime;
 
         if (isInside) {
+          // Si el archivo físico ya terminó (por ej. 0.05s antes que el clip), pausarlo sin bucle infinito de seek+play
+          if (reachedSourceEof || el.ended) {
+            if (!el.paused) el.pause();
+            return;
+          }
+
           // Ajustar velocidad de reproducción (también restablece a 1x si vuelve a velocidad normal)
           let rateApplied = true;
           if (Math.abs(el.playbackRate - speed) > 0.001) {

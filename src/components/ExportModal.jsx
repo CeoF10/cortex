@@ -1,6 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { Download, X, Loader2, Folder, CheckCircle2, Zap } from 'lucide-react';
+import { Download, X, Loader2, Folder, CheckCircle2, Zap, Gauge } from 'lucide-react';
 import { formatDuration } from '../utils/timeFormat';
+
+function formatEta(seconds) {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return null;
+  const s = Math.round(seconds);
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m >= 60) {
+    const h = Math.floor(m / 60);
+    return `${h}h ${String(m % 60).padStart(2, '0')}m`;
+  }
+  if (m > 0) return `${m}m ${String(rem).padStart(2, '0')}s`;
+  return `${rem}s`;
+}
 
 export default function ExportModal({
   isOpen,
@@ -11,9 +24,11 @@ export default function ExportModal({
 }) {
   const [resolution, setResolution] = useState('1080p');
   const [fps, setFps] = useState(30);
+  const [qualityPreset, setQualityPreset] = useState('fast');
   const [fileName, setFileName] = useState('mi_video_cortex.mp4');
   const [isExporting, setIsExporting] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [telemetry, setTelemetry] = useState(null);
   const [exportedFilePath, setExportedFilePath] = useState(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [gpuInfo, setGpuInfo] = useState(null);
@@ -21,6 +36,7 @@ export default function ExportModal({
   useEffect(() => {
     if (isOpen) {
       setProgress(0);
+      setTelemetry(null);
       setExportedFilePath(null);
       setErrorMsg('');
       if (window.cortexAPI?.getGpuInfo) {
@@ -31,6 +47,8 @@ export default function ExportModal({
 
   if (!isOpen) return null;
 
+  const totalFrames = Math.max(1, Math.round((totalDuration || 0) * fps));
+
   const handleCancelExport = async () => {
     if (isExporting && window.cortexAPI?.cancelExport) {
       try {
@@ -38,6 +56,7 @@ export default function ExportModal({
       } catch {}
       setIsExporting(false);
       setProgress(0);
+      setTelemetry(null);
       setErrorMsg('Exportación cancelada.');
       return;
     }
@@ -47,6 +66,7 @@ export default function ExportModal({
   const handleStartExport = async () => {
     setIsExporting(true);
     setProgress(0);
+    setTelemetry(null);
     setErrorMsg('');
     setExportedFilePath(null);
 
@@ -79,10 +99,15 @@ export default function ExportModal({
         height = Math.round(height * 0.666);
       }
 
-      // Escuchar progreso nativo de FFmpeg
+      // Escuchar progreso y telemetría en vivo de FFmpeg
       if (window.cortexAPI?.onExportProgress) {
-        unsubscribeProgress = window.cortexAPI.onExportProgress((p) => {
-          setProgress(p);
+        unsubscribeProgress = window.cortexAPI.onExportProgress((payload) => {
+          if (typeof payload === 'number') {
+            setProgress(payload);
+          } else if (payload && typeof payload === 'object') {
+            setProgress(payload.percent ?? 0);
+            setTelemetry(payload);
+          }
         });
       }
 
@@ -93,6 +118,7 @@ export default function ExportModal({
           width,
           height,
           fps,
+          qualityPreset,
           aspectRatio,
           totalDuration,
           tracks
@@ -116,7 +142,7 @@ export default function ExportModal({
       }
     } catch (err) {
       console.error('Error en exportación nativa:', err);
-      setErrorMsg(err.message || 'Error al exportar video');
+      setErrorMsg(err.message || (typeof err === 'string' ? err : 'Error al exportar video'));
       setIsExporting(false);
     } finally {
       if (unsubscribeProgress) unsubscribeProgress();
@@ -201,17 +227,55 @@ export default function ExportModal({
                   disabled={isExporting}
                   className="w-full bg-[#202028] border border-[#30303e] rounded-lg p-2 text-white outline-none"
                 >
-                  <option value={30}>30 FPS (Estándar)</option>
+                  <option value={30}>30 FPS (Estándar · 2× más rápido)</option>
                   <option value={60}>60 FPS (Ultra Suave)</option>
                 </select>
               </div>
             </div>
 
+            {/* Perfil de Velocidad / Calidad */}
+            <div>
+              <label className="flex items-center space-x-1.5 font-semibold text-gray-300 mb-1.5">
+                <Gauge className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Perfil de Velocidad / Calidad</span>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {[
+                  { id: 'fast', label: 'Turbo', sub: 'YouTube rápido' },
+                  { id: 'balanced', label: 'Equilibrado', sub: 'Alta nitidez' },
+                  { id: 'high', label: 'Máxima', sub: 'Archivo maestro' }
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={isExporting}
+                    onClick={() => setQualityPreset(opt.id)}
+                    className={`p-2 rounded-lg border text-left transition-all disabled:opacity-50 ${
+                      qualityPreset === opt.id
+                        ? 'bg-cyan-500/15 border-cyan-400 text-white'
+                        : 'bg-[#202028] border-[#30303e] text-gray-400 hover:text-gray-200'
+                    }`}
+                  >
+                    <div className="font-semibold text-[11px]">{opt.label}</div>
+                    <div className="text-[9px] text-gray-400 truncate">{opt.sub}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {fps === 60 && (totalDuration || 0) >= 180 && (
+              <p className="text-[10px] text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5">
+                60 FPS genera el doble de frames ({totalFrames.toLocaleString()}). Si es video narrado con subtítulos, 30 FPS exporta 2× más rápido con igual nitidez.
+              </p>
+            )}
+
             {/* Info del proyecto */}
             <div className="bg-[#141418] p-3 rounded-xl border border-[#272733] space-y-1.5 text-gray-400">
               <div className="flex justify-between">
                 <span>Duración estimada:</span>
-                <span className="font-mono text-white">{formatDuration(totalDuration)}</span>
+                <span className="font-mono text-white">
+                  {formatDuration(totalDuration)} · {totalFrames.toLocaleString()} frames
+                </span>
               </div>
               <div className="flex justify-between">
                 <span>Relación de aspecto:</span>
@@ -223,13 +287,17 @@ export default function ExportModal({
               </div>
             </div>
 
-            {/* Barra de progreso */}
+            {/* Barra de progreso y telemetría en vivo */}
             {isExporting && (
               <div className="space-y-2 pt-2">
                 <div className="flex justify-between text-xs font-semibold">
                   <span className="text-cyan-400 flex items-center space-x-1.5">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Renderizando con FFmpeg...</span>
+                    <span>
+                      {telemetry?.stage === 'merging'
+                        ? 'Uniendo tramos sin recodificar...'
+                        : 'Renderizando con FFmpeg...'}
+                    </span>
                   </span>
                   <span className="font-mono text-white">{progress}%</span>
                 </div>
@@ -239,6 +307,19 @@ export default function ExportModal({
                     className="h-full bg-gradient-to-r from-cyan-500 to-teal-400 transition-all duration-150"
                   />
                 </div>
+                {telemetry && (
+                  <div className="flex items-center justify-between text-[10px] font-mono text-gray-400 pt-0.5">
+                    <span>
+                      {telemetry.fps > 0 ? `${Math.round(telemetry.fps)} fps` : 'Preparando...'}
+                      {telemetry.speed > 0 ? ` · ${telemetry.speed.toFixed(1)}x` : ''}
+                      {telemetry.workers > 1 ? ` · ${telemetry.workers}× GPU` : ''}
+                      {telemetry.hwDecode ? ' · NVDEC' : ''}
+                    </span>
+                    <span className="text-cyan-300">
+                      {formatEta(telemetry.etaSeconds) ? `~${formatEta(telemetry.etaSeconds)} rest.` : ''}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 

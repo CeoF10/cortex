@@ -697,7 +697,7 @@ function handleToolCall(name, args = {}) {
         'animIn', 'animOut', 'animLoop', 'animInDuration', 'animOutDuration',
         'filterId', 'filterIntensity', 'brightness', 'contrast', 'saturate', 'hue', 'blur', 'vignette',
         'transition', 'text', 'fontSize', 'fontFamily', 'color', 'highlightColor',
-        'bgColor', 'strokeColor', 'strokeWidth', 'positionY', 'uppercase', 'karaoke', 'name'
+        'bgColor', 'strokeColor', 'strokeWidth', 'positionX', 'positionY', 'uppercase', 'karaoke', 'name'
       ]);
       const cleanPatch = {};
       for (const [k, v] of Object.entries(args.fields || {})) {

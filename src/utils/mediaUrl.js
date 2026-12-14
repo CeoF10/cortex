@@ -69,3 +69,16 @@ export function normalizeMediaUrl(url, filePath) {
 
   return url || '';
 }
+
+export function normalizeThumbnailUrl(thumbnail, filePath, type) {
+  if (typeof thumbnail === 'string' && thumbnail.startsWith('data:')) {
+    return thumbnail;
+  }
+  if (type === 'image') {
+    return normalizeMediaUrl(thumbnail, filePath) || null;
+  }
+  if (typeof thumbnail === 'string' && thumbnail.length > 0) {
+    return normalizeMediaUrl(thumbnail, filePath) || null;
+  }
+  return null;
+}

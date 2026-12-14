@@ -301,8 +301,8 @@ async fn start_export(
     let export_state = Arc::clone(&state);
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        export_project_natively(options, export_state, move |percent| {
-            let _ = app_handle.emit("export:progress", percent);
+        export_project_natively(options, export_state, move |progress| {
+            let _ = app_handle.emit("export:progress", progress);
         })
     })
     .await
@@ -323,10 +323,12 @@ async fn get_gpu_info() -> GpuEncoderInfo {
             encoder: "libx264".to_string(),
             is_gpu: false,
             name: "CPU Multithread (libx264)".to_string(),
-            args: ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
+            args: ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19"]
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
+            hw_decode: None,
+            max_parallel_workers: 1,
         })
 }
 

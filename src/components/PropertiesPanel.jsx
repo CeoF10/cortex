@@ -659,17 +659,71 @@ function PropertiesPanel({
 
             <div>
               <div className="flex items-center justify-between text-[11px] font-semibold text-gray-400 mb-1">
-                <span>Posición Vertical (Altura)</span>
+                <span>Posición Horizontal (X)</span>
                 <div className="flex items-center space-x-1 bg-[#1a1a22] border border-[#2e2e3d] focus-within:border-cyan-400 rounded px-1.5 py-0.5">
                   <input
                     type="number"
-                    min="10"
+                    min="5"
+                    max="95"
+                    step="1"
+                    value={Math.round(selectedClip.positionX !== undefined ? selectedClip.positionX : 50)}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      if (!isNaN(val) && val >= 5 && val <= 95) {
+                        updateSelected({ positionX: val });
+                      }
+                    }}
+                    className="w-10 bg-transparent text-right font-mono text-cyan-400 text-xs outline-none font-bold"
+                  />
+                  <span className="text-[10px] text-gray-500 font-mono">%</span>
+                </div>
+              </div>
+              <input
+                type="range"
+                min="5"
+                max="95"
+                value={selectedClip.positionX !== undefined ? selectedClip.positionX : 50}
+                onChange={(e) => updateSelected({ positionX: Number(e.target.value) })}
+                className="w-full h-1.5 bg-[#282835] rounded appearance-none cursor-pointer accent-cyan-400"
+              />
+              <div className="grid grid-cols-3 gap-1.5 mt-2">
+                {[
+                  { val: 25, label: '25% Izq.' },
+                  { val: 50, label: '50% Centro' },
+                  { val: 75, label: '75% Der.' }
+                ].map((px) => {
+                  const active = Math.round(selectedClip.positionX ?? 50) === px.val;
+                  return (
+                    <button
+                      key={px.val}
+                      type="button"
+                      onClick={() => updateSelected({ positionX: px.val })}
+                      className={`py-1 px-1.5 rounded text-[10px] font-medium border transition-colors ${
+                        active
+                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300 font-semibold'
+                          : 'bg-[#1e1e27] hover:bg-[#282835] border-[#2e2e3d] text-gray-400 hover:text-white'
+                      }`}
+                    >
+                      {px.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-[11px] font-semibold text-gray-400 mb-1">
+                <span>Posición Vertical (Y / Altura)</span>
+                <div className="flex items-center space-x-1 bg-[#1a1a22] border border-[#2e2e3d] focus-within:border-cyan-400 rounded px-1.5 py-0.5">
+                  <input
+                    type="number"
+                    min="5"
                     max="95"
                     step="1"
                     value={Math.round(selectedClip.positionY !== undefined ? selectedClip.positionY : 87)}
                     onChange={(e) => {
                       const val = Number(e.target.value);
-                      if (!isNaN(val) && val >= 10 && val <= 95) {
+                      if (!isNaN(val) && val >= 5 && val <= 95) {
                         updateSelected({ positionY: val });
                       }
                     }}
@@ -680,7 +734,7 @@ function PropertiesPanel({
               </div>
               <input
                 type="range"
-                min="10"
+                min="5"
                 max="95"
                 value={selectedClip.positionY !== undefined ? selectedClip.positionY : 87}
                 onChange={(e) => updateSelected({ positionY: Number(e.target.value) })}
