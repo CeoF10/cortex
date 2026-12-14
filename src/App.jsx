@@ -1565,6 +1565,7 @@ export default function App() {
         isOpen={isSubtitleModalOpen}
         onClose={closeSubtitleModal}
         mediaPool={mediaPool}
+        tracks={tracks}
         onApplySubtitles={handleApplySubtitles}
       />
 

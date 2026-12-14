@@ -6,14 +6,16 @@ pub mod security;
 pub mod storage;
 
 use serde::{Deserialize, Serialize};
+use std::fs::{self, OpenOptions};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State, Window};
+use uuid::Uuid;
 
 use crate::ffmpeg_export::{
-    detect_gpu_encoder, export_project_natively, ActiveExportState, ExportOptions, ExportResult,
-    GpuEncoderInfo,
+    detect_gpu_encoder, export_project_natively, render_clips_audio_wav, ActiveExportState,
+    ExportOptions, ExportResult, GpuEncoderInfo, TranscribeClip,
 };
 use crate::media::{
     describe_files as describe_files_impl, extract_thumbnail as extract_thumbnail_impl,
@@ -43,7 +45,8 @@ pub struct DependencyStatus {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscribeRequest {
-    pub file_path: String,
+    pub file_path: Option<String>,
+    pub clips: Option<Vec<TranscribeClip>>,
     pub model: Option<String>,
     pub language: Option<String>,
 }
@@ -166,11 +169,55 @@ async fn transcribe_media(
     options: TranscribeRequest,
 ) -> serde_json::Value {
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(valid_path) = resolve_allowed_media_file(&options.file_path) else {
-            return serde_json::json!({
-                "status": "error",
-                "message": "El archivo multimedia a transcribir no existe o no es compatible."
-            });
+        struct TempWavGuard(Option<PathBuf>);
+        impl Drop for TempWavGuard {
+            fn drop(&mut self) {
+                if let Some(ref p) = self.0 {
+                    let _ = fs::remove_file(p);
+                }
+            }
+        }
+
+        let mut _temp_wav_guard = TempWavGuard(None);
+        let valid_path: PathBuf = if let Some(ref clips) = options.clips {
+            if clips.is_empty() {
+                return serde_json::json!({
+                    "status": "error",
+                    "message": "La pista seleccionada no contiene clips para transcribir."
+                });
+            }
+            let temp_wav = std::env::temp_dir()
+                .join(format!("cortex_track_sub_{}.wav", Uuid::new_v4().simple()));
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            if let Err(e) = opts.open(&temp_wav) {
+                return serde_json::json!({
+                    "status": "error",
+                    "message": format!("No se pudo crear el archivo temporal de audio: {e}")
+                });
+            }
+            _temp_wav_guard = TempWavGuard(Some(temp_wav.clone()));
+            if let Err(msg) = render_clips_audio_wav(clips, &temp_wav) {
+                return serde_json::json!({
+                    "status": "error",
+                    "message": msg
+                });
+            }
+            temp_wav
+        } else {
+            let raw_path = options.file_path.as_deref().unwrap_or("");
+            let Some(canonical) = resolve_allowed_media_file(raw_path) else {
+                return serde_json::json!({
+                    "status": "error",
+                    "message": "El archivo multimedia a transcribir no existe o no es compatible."
+                });
+            };
+            canonical
         };
 
         let (python_exe, script_path, _) = resolve_python_runtime(&app);

@@ -244,9 +244,10 @@ export default function CanvasPlayer({
     const win = holdWindows.get(clip.id);
     if (!win) return null;
     const offset = clip.offset || 0;
+    const speed = Number(clip.speed) > 0 ? Number(clip.speed) : 1;
     if (win.before !== undefined && t >= win.before - 0.6 && t < clip.start) return offset;
     const end = clip.start + clip.duration;
-    if (win.after !== undefined && t >= end && t < win.after) return offset + Math.max(0, clip.duration - 0.04);
+    if (win.after !== undefined && t >= end && t < win.after) return offset + Math.max(0, clip.duration * speed - 0.04);
     return null;
   }, [holdWindows]);
 
@@ -766,9 +767,13 @@ export default function CanvasPlayer({
         const el = mediaElementsRef.current.get(clip.id) || mediaElementsRef.current.get(clip.url);
         if (!el) return;
 
+        const speed = Number(clip.speed) > 0 ? Number(clip.speed) : 1;
         const isInside = currentTime >= clip.start && currentTime < clip.start + clip.duration;
-        const targetTime = isInside ? (currentTime - clip.start) + (clip.offset || 0) : getHeldMediaTime(clip, currentTime);
+        let targetTime = isInside ? (currentTime - clip.start) * speed + (clip.offset || 0) : getHeldMediaTime(clip, currentTime);
         if (targetTime !== null) {
+          if (el.duration && isFinite(el.duration)) {
+            targetTime = Math.min(targetTime, Math.max(0, el.duration - 0.02));
+          }
           try {
             if (Math.abs(el.currentTime - targetTime) > 0.05) {
               el.currentTime = targetTime;
@@ -819,10 +824,17 @@ export default function CanvasPlayer({
         const el = mediaElementsRef.current.get(clip.id) || mediaElementsRef.current.get(clip.url);
         if (!el) return;
 
+        const speed = Number(clip.speed) > 0 ? Number(clip.speed) : 1;
         const isInside = curTime >= clip.start && curTime < clip.start + clip.duration;
         if (isInside) {
-          const targetTime = (curTime - clip.start) + (clip.offset || 0);
+          let targetTime = (curTime - clip.start) * speed + (clip.offset || 0);
+          if (el.duration && isFinite(el.duration)) {
+            targetTime = Math.min(targetTime, Math.max(0, el.duration - 0.02));
+          }
           try {
+            if (Math.abs(el.playbackRate - speed) > 0.001) {
+              el.playbackRate = speed;
+            }
             if (Math.abs(el.currentTime - targetTime) > 0.1) {
               el.currentTime = targetTime;
             }
@@ -869,9 +881,16 @@ export default function CanvasPlayer({
         ? (mediaElementsRef.current.get(activeAudioClip.id) || mediaElementsRef.current.get(activeAudioClip.url))
         : null;
 
-      if (activeAudioEl && !activeAudioEl.paused && activeAudioEl.readyState >= 2) {
-        // Reloj maestro guiado por el hardware de sonido
-        curTime = activeAudioClip.start + activeAudioEl.currentTime - (activeAudioClip.offset || 0);
+      const activeAudioSpeed = activeAudioClip && Number(activeAudioClip.speed) > 0 ? Number(activeAudioClip.speed) : 1;
+      const canUseAudioClock =
+        activeAudioEl &&
+        !activeAudioEl.paused &&
+        activeAudioEl.readyState >= 2 &&
+        Math.abs(activeAudioEl.playbackRate - activeAudioSpeed) < 0.01;
+
+      if (canUseAudioClock) {
+        // Reloj maestro guiado por el hardware de sonido (compensado por velocidad del clip)
+        curTime = activeAudioClip.start + (activeAudioEl.currentTime - (activeAudioClip.offset || 0)) / activeAudioSpeed;
       } else {
         // En ausencia de audio o durante buffer, avanzar mediante delta de reloj de alta precisión
         curTime = curTime + delta;
@@ -897,13 +916,25 @@ export default function CanvasPlayer({
         const el = mediaElementsRef.current.get(clip.id) || mediaElementsRef.current.get(clip.url);
         if (!el) return;
 
+        const speed = Number(clip.speed) > 0 ? Number(clip.speed) : 1;
         const isInside = curTime >= clip.start && curTime < clip.start + clip.duration;
-        const targetMediaTime = (curTime - clip.start) + (clip.offset || 0);
+        let targetMediaTime = (curTime - clip.start) * speed + (clip.offset || 0);
+        if (el.duration && isFinite(el.duration)) {
+          targetMediaTime = Math.min(targetMediaTime, Math.max(0, el.duration - 0.02));
+        }
 
         if (isInside) {
-          // Ajustar velocidad de reproducción si está definida
-          if (clip.speed && el.playbackRate !== clip.speed) {
-            try { el.playbackRate = clip.speed; } catch {}
+          // Ajustar velocidad de reproducción (también restablece a 1x si vuelve a velocidad normal)
+          let rateApplied = true;
+          if (Math.abs(el.playbackRate - speed) > 0.001) {
+            try {
+              el.playbackRate = speed;
+            } catch {
+              rateApplied = false;
+            }
+          }
+          if (Math.abs(el.playbackRate - speed) > 0.01) {
+            rateApplied = false;
           }
 
           const vol = computeClipVolume(clip, curTime);
@@ -918,8 +949,9 @@ export default function CanvasPlayer({
             } catch {}
             el.play().catch(() => {});
           } else {
-            // Si el clip ya está reproduciéndose y se desvía más de 0.25s (excepto si es el audio maestro), resincronizar suavemente
-            if (el !== activeAudioEl && Math.abs(el.currentTime - targetMediaTime) > 0.25) {
+            // Si el clip ya está reproduciéndose y se desvía más que la tolerancia (excepto si es el audio maestro), resincronizar suavemente
+            const driftTolerance = rateApplied ? Math.max(0.25, 0.2 * speed) : 0.08;
+            if ((!canUseAudioClock || el !== activeAudioEl) && Math.abs(el.currentTime - targetMediaTime) > driftTolerance) {
               try { el.currentTime = targetMediaTime; } catch {}
             }
           }

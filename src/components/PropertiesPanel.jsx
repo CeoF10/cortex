@@ -1,4 +1,4 @@
-import React, { useState, memo } from 'react';
+import React, { useState, useRef, memo } from 'react';
 import { 
   Sliders, 
   Type, 
@@ -25,6 +25,18 @@ import { ANIMATION_LIST, CONTINUOUS_ANIMATION_LIST } from '../utils/animations';
 import { VIRAL_FONTS, BACKGROUND_PRESETS } from '../utils/presets';
 import { FILTER_PRESETS, TRANSITION_BY_ID } from '../../shared/effects.mjs';
 
+const MIN_CLIP_SPEED = 0.25;
+const MAX_CLIP_SPEED = 8;
+const SPEED_PRESETS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
+const MIN_CLIP_SCALE = 0.05;
+const MAX_SLIDER_SCALE = 8.0;
+const MAX_INPUT_SCALE = 10.0;
+
+const formatSpeedLabel = (speed) => {
+  const val = Number.isFinite(speed) && speed > 0 ? speed : 1;
+  return `${Number(val.toFixed(2))}x`;
+};
+
 function PropertiesPanel({
   selectedClipId,
   tracks,
@@ -34,6 +46,10 @@ function PropertiesPanel({
   onOpenFilters
 }) {
   const [activeTab, setActiveTab] = useState('basic'); // 'basic', 'animation', 'filter'
+  const speedAnchorRef = useRef({ clipId: null, lastDuration: null, sourceSpan: null });
+  const [durationEdit, setDurationEdit] = useState(null); // { clipId, value } | null
+  const [speedEdit, setSpeedEdit] = useState(null); // { clipId, value } | null
+  const [scaleEdit, setScaleEdit] = useState(null); // { clipId, value } | null
 
   // Buscar clip seleccionado
   let selectedClip = null;
@@ -74,6 +90,94 @@ function PropertiesPanel({
 
   const clipType = selectedClip?.type;
   const isVisual = clipType === 'video' || clipType === 'image' || clipType === 'text';
+
+  const currentSpeed =
+    selectedClip && Number.isFinite(Number(selectedClip.speed)) && Number(selectedClip.speed) > 0
+      ? Number(selectedClip.speed)
+      : 1;
+  const currentDuration =
+    selectedClip && Number.isFinite(Number(selectedClip.duration)) && Number(selectedClip.duration) > 0
+      ? Number(selectedClip.duration)
+      : 0;
+
+  const getAnchorSourceSpan = () => {
+    if (!selectedClip) return 0;
+    const anchor = speedAnchorRef.current;
+    if (
+      anchor.clipId === selectedClip.id &&
+      anchor.lastDuration !== null &&
+      Math.abs(anchor.lastDuration - currentDuration) < 0.001 &&
+      anchor.sourceSpan > 0
+    ) {
+      return anchor.sourceSpan;
+    }
+    return Math.max(0.1, currentDuration * currentSpeed);
+  };
+
+  const applyClipSpeed = (rawSpeed) => {
+    if (!selectedClip) return;
+    const parsed = Number(String(rawSpeed).replace(',', '.'));
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
+    const nextSpeed = Math.max(
+      MIN_CLIP_SPEED,
+      Math.min(MAX_CLIP_SPEED, Math.round(parsed * 1000) / 1000)
+    );
+    const sourceSpan = getAnchorSourceSpan();
+    const nextDuration = Math.max(0.1, Math.round((sourceSpan / nextSpeed) * 100) / 100);
+    speedAnchorRef.current = {
+      clipId: selectedClip.id,
+      lastDuration: nextDuration,
+      sourceSpan
+    };
+    updateSelected({ speed: nextSpeed, duration: nextDuration });
+  };
+
+  const applyTargetDuration = (rawDuration) => {
+    if (!selectedClip) return;
+    const parsed = Number(String(rawDuration).replace(',', '.'));
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
+    const sourceSpan = getAnchorSourceSpan();
+    const rawSpeed = sourceSpan / Math.max(0.1, parsed);
+    const nextSpeed = Math.max(
+      MIN_CLIP_SPEED,
+      Math.min(MAX_CLIP_SPEED, Math.round(rawSpeed * 1000) / 1000)
+    );
+    const nextDuration = Math.max(0.1, Math.round((sourceSpan / nextSpeed) * 100) / 100);
+    speedAnchorRef.current = {
+      clipId: selectedClip.id,
+      lastDuration: nextDuration,
+      sourceSpan
+    };
+    updateSelected({ speed: nextSpeed, duration: nextDuration });
+  };
+
+  const displaySourceSpan = selectedClip ? Math.max(0.1, currentDuration * currentSpeed) : 0;
+  const minTargetDuration = Math.max(0.1, Math.round((displaySourceSpan / MAX_CLIP_SPEED) * 100) / 100);
+  const maxTargetDuration = Math.max(0.1, Math.round((displaySourceSpan / MIN_CLIP_SPEED) * 100) / 100);
+  const speedInputValue =
+    speedEdit && selectedClip && speedEdit.clipId === selectedClip.id
+      ? speedEdit.value
+      : String(Number(currentSpeed.toFixed(2)));
+  const durationInputValue =
+    durationEdit && selectedClip && durationEdit.clipId === selectedClip.id
+      ? durationEdit.value
+      : currentDuration.toFixed(2);
+  const currentScale =
+    selectedClip && Number.isFinite(Number(selectedClip.scale)) && Number(selectedClip.scale) > 0
+      ? Number(selectedClip.scale)
+      : 1;
+  const scaleInputValue =
+    scaleEdit && selectedClip && scaleEdit.clipId === selectedClip.id
+      ? scaleEdit.value
+      : String(Math.round(currentScale * 100));
+
+  const applyClipScalePercent = (rawPercent) => {
+    if (!selectedClip) return;
+    const val = Number(String(rawPercent).replace(',', '.'));
+    if (!Number.isFinite(val) || val <= 0) return;
+    const nextScale = Math.max(MIN_CLIP_SCALE, Math.min(MAX_INPUT_SCALE, Math.round(val) / 100));
+    updateSelected({ scale: nextScale });
+  };
 
   return (
     <div className="studio-inspector w-80 h-full bg-[#16161a] border-l border-[#24242c] flex flex-col select-none text-xs">
@@ -852,10 +956,28 @@ function PropertiesPanel({
 
             {(clipType === 'video' || clipType === 'image') && (
               <div className="space-y-3 bg-[#1a1a22] p-3 rounded-xl border border-[#292938]">
-                <span className="font-bold text-gray-200 text-xs flex items-center space-x-1.5">
-                  <Move className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Transformación Visual</span>
-                </span>
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-gray-200 text-xs flex items-center space-x-1.5">
+                    <Move className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Transformación Visual</span>
+                  </span>
+                  {(Math.abs(currentScale - 1) > 0.001 ||
+                    Math.abs(selectedClip.posX || 0) > 0.001 ||
+                    Math.abs(selectedClip.posY || 0) > 0.001 ||
+                    Math.abs((selectedClip.opacity ?? 1) - 1) > 0.001) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScaleEdit(null);
+                        updateSelected({ scale: 1, posX: 0, posY: 0, opacity: 1 });
+                      }}
+                      className="text-[10px] font-semibold text-gray-400 hover:text-cyan-300 transition-colors"
+                      title="Restablecer opacidad, escala y posición"
+                    >
+                      Restablecer
+                    </button>
+                  )}
+                </div>
 
                 <div>
                   <div className="flex items-center justify-between text-[11px] font-semibold text-gray-400 mb-1">
@@ -898,28 +1020,54 @@ function PropertiesPanel({
                     <div className="flex items-center space-x-1 bg-[#1a1a22] border border-[#2e2e3d] focus-within:border-cyan-400 rounded px-1.5 py-0.5">
                       <input
                         type="number"
-                        min="5"
-                        max="400"
+                        min={Math.round(MIN_CLIP_SCALE * 100)}
+                        max={Math.round(MAX_INPUT_SCALE * 100)}
                         step="1"
-                        value={Math.round((selectedClip.scale !== undefined ? selectedClip.scale : 1) * 100)}
+                        value={scaleInputValue}
+                        onFocus={(e) => {
+                          setScaleEdit({ clipId: selectedClip.id, value: String(Math.round(currentScale * 100)) });
+                          e.target.select();
+                        }}
                         onChange={(e) => {
-                          const val = Number(e.target.value);
-                          if (!isNaN(val) && val >= 1) {
-                            updateSelected({ scale: Math.max(0.05, Math.min(4.0, val / 100)) });
+                          const raw = e.target.value;
+                          setScaleEdit({ clipId: selectedClip.id, value: raw });
+                          const val = Number(raw);
+                          if (Number.isFinite(val) && val >= 5) {
+                            updateSelected({ scale: Math.max(MIN_CLIP_SCALE, Math.min(MAX_INPUT_SCALE, val / 100)) });
                           }
                         }}
-                        className="w-12 bg-transparent text-right font-mono text-cyan-400 text-xs outline-none font-bold"
+                        onBlur={() => {
+                          if (scaleEdit && scaleEdit.clipId === selectedClip.id) {
+                            applyClipScalePercent(scaleEdit.value);
+                          }
+                          setScaleEdit(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            applyClipScalePercent(e.currentTarget.value);
+                            setScaleEdit(null);
+                            e.currentTarget.blur();
+                          } else if (e.key === 'Escape') {
+                            setScaleEdit(null);
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        className="w-14 bg-transparent text-right font-mono text-cyan-400 text-xs outline-none font-bold"
                       />
                       <span className="text-[10px] text-gray-500 font-mono">%</span>
                     </div>
                   </div>
                   <input
                     type="range"
-                    min="0.05"
-                    max="3.0"
+                    min={MIN_CLIP_SCALE}
+                    max={MAX_SLIDER_SCALE}
                     step="0.01"
-                    value={selectedClip.scale !== undefined ? selectedClip.scale : 1}
-                    onChange={(e) => updateSelected({ scale: Number(e.target.value) })}
+                    value={Math.max(MIN_CLIP_SCALE, Math.min(MAX_SLIDER_SCALE, currentScale))}
+                    onChange={(e) => {
+                      setScaleEdit(null);
+                      updateSelected({ scale: Number(e.target.value) });
+                    }}
                     className="w-full h-1.5 bg-[#282835] rounded appearance-none cursor-pointer accent-cyan-400"
                   />
                 </div>
@@ -1052,6 +1200,176 @@ function PropertiesPanel({
 
             {(clipType === 'audio' || clipType === 'video') && (
               <div className="space-y-3 bg-[#1a1a22] p-3 rounded-xl border border-[#292938]">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-gray-200 text-xs flex items-center space-x-1.5">
+                    <Gauge className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Velocidad y Duración</span>
+                  </span>
+                  {Math.abs(currentSpeed - 1) > 0.001 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSpeedEdit(null);
+                        setDurationEdit(null);
+                        applyClipSpeed(1);
+                      }}
+                      className="text-[10px] font-semibold text-gray-400 hover:text-cyan-300 transition-colors"
+                      title="Volver a velocidad normal (1x)"
+                    >
+                      Restablecer 1x
+                    </button>
+                  )}
+                </div>
+
+                {/* Slider + valor numérico de velocidad */}
+                <div>
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-gray-400 mb-1">
+                    <span>Velocidad</span>
+                    <div className="flex items-center space-x-1 bg-[#16161d] border border-[#2e2e3d] focus-within:border-cyan-400 rounded px-1.5 py-0.5">
+                      <input
+                        type="number"
+                        min={MIN_CLIP_SPEED}
+                        max={MAX_CLIP_SPEED}
+                        step="0.05"
+                        value={speedInputValue}
+                        onFocus={(e) => {
+                          setSpeedEdit({ clipId: selectedClip.id, value: String(Number(currentSpeed.toFixed(2))) });
+                          e.target.select();
+                        }}
+                        onChange={(e) => {
+                          setSpeedEdit({ clipId: selectedClip.id, value: e.target.value });
+                        }}
+                        onBlur={() => {
+                          if (speedEdit && speedEdit.clipId === selectedClip.id) {
+                            applyClipSpeed(speedEdit.value);
+                          }
+                          setSpeedEdit(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            applyClipSpeed(e.currentTarget.value);
+                            setSpeedEdit(null);
+                            e.currentTarget.blur();
+                          } else if (e.key === 'Escape') {
+                            setSpeedEdit(null);
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        className="w-12 bg-transparent text-right font-mono text-cyan-400 text-xs outline-none font-bold"
+                      />
+                      <span className="text-[10px] text-gray-500 font-mono">x</span>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={MIN_CLIP_SPEED}
+                    max={MAX_CLIP_SPEED}
+                    step="0.05"
+                    value={Math.max(MIN_CLIP_SPEED, Math.min(MAX_CLIP_SPEED, currentSpeed))}
+                    onChange={(e) => {
+                      setSpeedEdit(null);
+                      setDurationEdit(null);
+                      applyClipSpeed(Number(e.target.value));
+                    }}
+                    className="w-full h-1.5 bg-[#282835] rounded appearance-none cursor-pointer accent-cyan-400"
+                  />
+                </div>
+
+                {/* Presets rápidos de velocidad */}
+                <div className="grid grid-cols-4 gap-1">
+                  {SPEED_PRESETS.map((spd) => {
+                    const isActive = Math.abs(currentSpeed - spd) < 0.01;
+                    return (
+                      <button
+                        key={spd}
+                        type="button"
+                        onClick={() => {
+                          setSpeedEdit(null);
+                          setDurationEdit(null);
+                          applyClipSpeed(spd);
+                        }}
+                        className={`py-1 rounded text-[10px] font-bold border transition-colors ${
+                          isActive
+                            ? 'bg-cyan-500 text-black border-cyan-400'
+                            : 'bg-[#22222d] text-gray-400 border-[#323244] hover:text-white'
+                        }`}
+                      >
+                        {spd}x
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Duración objetivo en segundos */}
+                <div className="pt-2 border-t border-[#292938] space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-gray-400">
+                    <span className="flex items-center space-x-1">
+                      <Clock className="w-3 h-3 text-cyan-400" />
+                      <span>Duración objetivo</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-gray-500">
+                      Original: {displaySourceSpan.toFixed(2)}s
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <div className="flex-1 flex items-center bg-[#16161d] border border-[#2e2e3d] focus-within:border-cyan-400 rounded-lg px-2 py-1">
+                      <input
+                        type="number"
+                        min={minTargetDuration}
+                        max={maxTargetDuration}
+                        step="0.1"
+                        value={durationInputValue}
+                        onFocus={(e) => {
+                          setDurationEdit({ clipId: selectedClip.id, value: currentDuration.toFixed(2) });
+                          e.target.select();
+                        }}
+                        onChange={(e) => {
+                          setDurationEdit({ clipId: selectedClip.id, value: e.target.value });
+                        }}
+                        onBlur={() => {
+                          if (durationEdit && durationEdit.clipId === selectedClip.id) {
+                            applyTargetDuration(durationEdit.value);
+                          }
+                          setDurationEdit(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            applyTargetDuration(e.currentTarget.value);
+                            setDurationEdit(null);
+                            e.currentTarget.blur();
+                          } else if (e.key === 'Escape') {
+                            setDurationEdit(null);
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        className="w-full bg-transparent font-mono text-cyan-300 text-xs outline-none font-bold"
+                      />
+                      <span className="text-[10px] text-gray-500 font-mono ml-1">seg</span>
+                    </div>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        applyTargetDuration(durationInputValue);
+                        setDurationEdit(null);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 text-[10px] font-bold transition-colors"
+                    >
+                      Aplicar
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] text-gray-500 font-mono">
+                    <span>Rango: {minTargetDuration.toFixed(1)}s – {maxTargetDuration.toFixed(1)}s</span>
+                    <span className="text-cyan-400/90">{formatSpeedLabel(currentSpeed)}</span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {(clipType === 'audio' || clipType === 'video') && (
+              <div className="space-y-3 bg-[#1a1a22] p-3 rounded-xl border border-[#292938]">
                 <span className="font-bold text-gray-200 text-xs flex items-center space-x-1.5">
                   <Volume2 className="w-3.5 h-3.5 text-pink-400" />
                   <span>Ajustes de Sonido</span>
@@ -1141,31 +1459,6 @@ function PropertiesPanel({
                       onChange={(e) => updateSelected({ fadeOut: Number(e.target.value) })}
                       className="w-full h-1.5 bg-[#282835] rounded appearance-none cursor-pointer accent-pink-400"
                     />
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex justify-between text-[11px] font-semibold text-gray-400 mb-1.5">
-                    <span className="flex items-center space-x-1">
-                      <Gauge className="w-3.5 h-3.5 text-cyan-400" />
-                      <span>Velocidad de reproducción</span>
-                    </span>
-                    <span className="font-mono text-cyan-400 font-bold">{selectedClip.speed || 1}x</span>
-                  </div>
-                  <div className="grid grid-cols-5 gap-1">
-                    {[0.5, 0.75, 1, 1.25, 1.5].map((spd) => (
-                      <button
-                        key={spd}
-                        onClick={() => updateSelected({ speed: spd })}
-                        className={`py-1 rounded text-[10px] font-bold border transition-colors ${
-                          (selectedClip.speed || 1) === spd
-                            ? 'bg-cyan-500 text-black border-cyan-400'
-                            : 'bg-[#22222d] text-gray-400 border-[#323244] hover:text-white'
-                        }`}
-                      >
-                        {spd}x
-                      </button>
-                    ))}
                   </div>
                 </div>
               </div>

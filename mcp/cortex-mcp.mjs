@@ -707,7 +707,23 @@ function handleToolCall(name, args = {}) {
       for (const t of proj.tracks || []) {
         for (let i = 0; i < (t.clips || []).length; i++) {
           if (t.clips[i].id === args.clipId) {
-            t.clips[i] = { ...t.clips[i], ...cleanPatch };
+            const current = t.clips[i];
+            const patch = { ...cleanPatch };
+            if (patch.speed !== undefined) {
+              const rawSpeed = Number(patch.speed);
+              if (Number.isFinite(rawSpeed) && rawSpeed > 0) {
+                const nextSpeed = Math.max(0.25, Math.min(8, Math.round(rawSpeed * 1000) / 1000));
+                patch.speed = nextSpeed;
+                if (patch.duration === undefined && (current.type === 'video' || current.type === 'audio')) {
+                  const oldSpeed = Number(current.speed) > 0 ? Number(current.speed) : 1;
+                  const sourceSpan = Math.max(0.1, (Number(current.duration) || 0.1) * oldSpeed);
+                  patch.duration = Math.max(0.1, Math.round((sourceSpan / nextSpeed) * 100) / 100);
+                }
+              } else {
+                delete patch.speed;
+              }
+            }
+            t.clips[i] = { ...current, ...patch };
             updated = t.clips[i];
             break;
           }
@@ -756,13 +772,14 @@ function handleToolCall(name, args = {}) {
         }
         const d1 = Math.round((splitTime - c.start) * 100) / 100;
         const d2 = Math.round((c.duration - d1) * 100) / 100;
+        const speed = Number(c.speed) > 0 ? Number(c.speed) : 1;
         const first = { ...c, duration: d1 };
         const second = {
           ...c,
           id: `${c.id}_s_${crypto.randomBytes(3).toString('hex')}`,
           start: Math.round(splitTime * 100) / 100,
           duration: d2,
-          offset: Math.round(((c.offset || 0) + d1) * 100) / 100,
+          offset: Math.round(((c.offset || 0) + d1 * speed) * 100) / 100,
           transition: null
         };
         t.clips.splice(idx, 1, first, second);

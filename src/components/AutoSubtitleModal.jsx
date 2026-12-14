@@ -1,13 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Sparkles, X, Loader2, AlertCircle } from 'lucide-react';
+import { formatDuration } from '../utils/timeFormat';
 
 export default function AutoSubtitleModal({
   isOpen,
   onClose,
-  mediaPool,
+  mediaPool = [],
+  tracks = [],
   onApplySubtitles
 }) {
-  const [selectedMediaId, setSelectedMediaId] = useState('');
+  const [selectedSourceKey, setSelectedSourceKey] = useState('');
   const [language, setLanguage] = useState('es');
   const [model, setModel] = useState('base');
   const [isProcessing, setIsProcessing] = useState(false);
@@ -18,18 +20,101 @@ export default function AutoSubtitleModal({
     if (isOpen) {
       setErrorMsg('');
       setStatusText('');
+      setSelectedSourceKey('');
     }
   }, [isOpen]);
 
+  // Filtrar videos y audios individuales de la biblioteca
+  const speechCandidates = useMemo(
+    () => (mediaPool || []).filter((m) => m.type === 'video' || m.type === 'audio'),
+    [mediaPool]
+  );
+
+  // Construir opciones de pistas completas de la línea de tiempo (pistas de audio o video con clips)
+  const { trackOptions, allTimelineOption } = useMemo(() => {
+    const options = [];
+    const combinedActiveClips = [];
+
+    (tracks || []).forEach((track, idx) => {
+      const clips = (track.clips || []).filter(
+        (c) => (c.type === 'audio' || c.type === 'video') && Boolean(c.path)
+      );
+      if (clips.length === 0) return;
+
+      const sortedClips = [...clips].sort((a, b) => (a.start || 0) - (b.start || 0));
+      const maxEnd = sortedClips.reduce(
+        (max, c) => Math.max(max, (Number(c.start) || 0) + (Number(c.duration) || 0)),
+        0
+      );
+      const isPureAudio = sortedClips.every((c) => c.type === 'audio');
+      const isPureVideo = sortedClips.every((c) => c.type === 'video');
+      const kindLabel = isPureAudio ? 'Audio' : isPureVideo ? 'Video' : 'Audio/Video';
+
+      options.push({
+        key: `track:${track.id}`,
+        trackId: track.id,
+        name: track.name || `Pista ${idx + 1}`,
+        kindLabel,
+        isPureAudio,
+        muted: Boolean(track.muted),
+        clipCount: sortedClips.length,
+        duration: maxEnd,
+        clips: sortedClips
+      });
+
+      if (!track.muted) {
+        combinedActiveClips.push(...sortedClips);
+      }
+    });
+
+    let allOpt = null;
+    if (options.length >= 2 && combinedActiveClips.length > 0) {
+      const maxEnd = combinedActiveClips.reduce(
+        (max, c) => Math.max(max, (Number(c.start) || 0) + (Number(c.duration) || 0)),
+        0
+      );
+      allOpt = {
+        key: 'timeline:all',
+        clipCount: combinedActiveClips.length,
+        duration: maxEnd,
+        clips: combinedActiveClips
+      };
+    }
+
+    return { trackOptions: options, allTimelineOption: allOpt };
+  }, [tracks]);
+
   if (!isOpen) return null;
 
-  // Filtrar videos y audios que tienen voz
-  const speechCandidates = mediaPool.filter((m) => m.type === 'video' || m.type === 'audio');
+  const defaultSourceKey = (() => {
+    const multiAudioTrack = trackOptions.find((t) => t.isPureAudio && t.clipCount >= 2);
+    if (multiAudioTrack) return multiAudioTrack.key;
+    const anyAudioTrack = trackOptions.find((t) => t.isPureAudio);
+    if (anyAudioTrack) return anyAudioTrack.key;
+    if (trackOptions.length > 0) return trackOptions[0].key;
+    if (speechCandidates.length > 0) return `media:${speechCandidates[0].id}`;
+    return '';
+  })();
+
+  const validKeys = new Set([
+    ...trackOptions.map((t) => t.key),
+    ...(allTimelineOption ? [allTimelineOption.key] : []),
+    ...speechCandidates.map((m) => `media:${m.id}`)
+  ]);
+  const effectiveSourceKey = validKeys.has(selectedSourceKey) ? selectedSourceKey : defaultSourceKey;
+  const selectedTrackOption = trackOptions.find((t) => t.key === effectiveSourceKey) || null;
+  const isAllTimelineSelected = Boolean(allTimelineOption && effectiveSourceKey === allTimelineOption.key);
+  const selectedMedia =
+    speechCandidates.find((m) => `media:${m.id}` === effectiveSourceKey) || null;
+  const hasAnySource = trackOptions.length > 0 || speechCandidates.length > 0;
 
   const handleTranscribe = async () => {
-    const targetMedia = speechCandidates.find((m) => m.id === selectedMediaId) || speechCandidates[0];
-    if (!targetMedia) {
-      setErrorMsg('Debes seleccionar un video o audio para transcribir');
+    const targetTrackClips = isAllTimelineSelected
+      ? allTimelineOption?.clips
+      : selectedTrackOption?.clips;
+
+    if (!targetTrackClips && !selectedMedia) {
+      setErrorMsg('Debes seleccionar una pista o un video/audio para transcribir');
       return;
     }
 
@@ -39,12 +124,32 @@ export default function AutoSubtitleModal({
 
     try {
       if (window.cortexAPI?.transcribeMedia) {
-        setStatusText('Extrayendo audio y procesando con IA...');
-        const res = await window.cortexAPI.transcribeMedia({
-          filePath: targetMedia.path,
-          model,
-          language
-        });
+        let res;
+        if (targetTrackClips) {
+          setStatusText('Combinando audio de la pista y transcribiendo con IA...');
+          const clipsPayload = targetTrackClips.map((c) => ({
+            type: c.type,
+            path: c.path,
+            start: Number(c.start) || 0,
+            duration: Number(c.duration) || 0.1,
+            offset: Number(c.offset) || 0,
+            volume: c.volume !== undefined ? Number(c.volume) : 1,
+            muted: Boolean(c.muted),
+            speed: Number(c.speed) > 0 ? Number(c.speed) : 1
+          }));
+          res = await window.cortexAPI.transcribeMedia({
+            clips: clipsPayload,
+            model,
+            language
+          });
+        } else {
+          setStatusText('Extrayendo audio y procesando con IA...');
+          res = await window.cortexAPI.transcribeMedia({
+            filePath: selectedMedia.path,
+            model,
+            language
+          });
+        }
 
         if (res.status === 'success' && Array.isArray(res.segments)) {
           if (res.segments.length === 0) {
@@ -212,12 +317,12 @@ export default function AutoSubtitleModal({
 
         {/* Formulario */}
         <div className="space-y-4 text-xs">
-          {/* Seleccionar medio */}
+          {/* Seleccionar fuente (pista completa o archivo individual) */}
           <div>
             <label className="block font-semibold text-gray-300 mb-1.5">
               Seleccionar fuente de audio
             </label>
-            {speechCandidates.length === 0 ? (
+            {!hasAnySource ? (
               <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 flex items-center space-x-2">
                 <AlertCircle className="w-4 h-4 flex-shrink-0" />
                 <span className="text-[11px]">
@@ -225,17 +330,45 @@ export default function AutoSubtitleModal({
                 </span>
               </div>
             ) : (
-              <select
-                value={selectedMediaId || speechCandidates[0]?.id}
-                onChange={(e) => setSelectedMediaId(e.target.value)}
-                className="w-full bg-[#202028] border border-[#30303e] rounded-lg p-2.5 text-white outline-none"
-              >
-                {speechCandidates.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} ({m.type})
-                  </option>
-                ))}
-              </select>
+              <>
+                <select
+                  value={effectiveSourceKey}
+                  onChange={(e) => setSelectedSourceKey(e.target.value)}
+                  className="w-full bg-[#202028] border border-[#30303e] rounded-lg p-2.5 text-white outline-none"
+                >
+                  {trackOptions.length > 0 && (
+                    <optgroup label="Pistas completas (Línea de tiempo)">
+                      {trackOptions.map((t) => (
+                        <option key={t.key} value={t.key}>
+                          {t.name} — {t.kindLabel} · {t.clipCount} {t.clipCount === 1 ? 'clip' : 'clips'} ({formatDuration(t.duration)})
+                          {t.muted ? ' [silenciada]' : ''}
+                        </option>
+                      ))}
+                      {allTimelineOption && (
+                        <option value={allTimelineOption.key}>
+                          Todas las pistas activas — {allTimelineOption.clipCount} clips ({formatDuration(allTimelineOption.duration)})
+                        </option>
+                      )}
+                    </optgroup>
+                  )}
+                  {speechCandidates.length > 0 && (
+                    <optgroup label="Archivos individuales (Biblioteca)">
+                      {speechCandidates.map((m) => (
+                        <option key={m.id} value={`media:${m.id}`}>
+                          {m.name} ({m.type})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                {(selectedTrackOption || isAllTimelineSelected) && (
+                  <p className="mt-1.5 text-[10px] text-cyan-300/80">
+                    {isAllTimelineSelected
+                      ? `Mezcla y sincroniza los ${allTimelineOption.clipCount} clips activos respetando posiciones, cortes y velocidad.`
+                      : `Combina y sincroniza ${selectedTrackOption.clipCount === 1 ? 'el clip' : `los ${selectedTrackOption.clipCount} clips`} de esta pista respetando posiciones, cortes y velocidad.`}
+                  </p>
+                )}
+              </>
             )}
           </div>
 

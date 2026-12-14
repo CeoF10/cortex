@@ -1114,12 +1114,18 @@ export default function Timeline({
                     }
                   }
 
-                  const newDuration = trimmingClip.initialDuration - clampedDelta;
-                  const newOffset = (trimmingClip.initialOffset || 0) + clampedDelta;
+                  const speed = Number(c.speed) > 0 ? Number(c.speed) : 1;
+                  const isTimeMedia = c.type === 'video' || c.type === 'audio';
+                  const minDeltaFromOffset = isTimeMedia ? -(trimmingClip.initialOffset || 0) / speed : -Infinity;
+                  const boundedDelta = Math.max(minDeltaFromOffset, clampedDelta);
+                  const boundedStart = Math.max(0, trimmingClip.initialStart + boundedDelta);
+                  const appliedDelta = boundedStart - trimmingClip.initialStart;
+                  const newDuration = trimmingClip.initialDuration - appliedDelta;
+                  const newOffset = (trimmingClip.initialOffset || 0) + appliedDelta * speed;
 
                   return {
                     ...c,
-                    start: Math.round(newStart * 100) / 100,
+                    start: Math.round(boundedStart * 100) / 100,
                     duration: Math.max(0.2, Math.round(newDuration * 100) / 100),
                     offset: Math.max(0, Math.round(newOffset * 100) / 100)
                   };
@@ -1265,6 +1271,7 @@ export default function Timeline({
       duration: firstDuration
     };
 
+    const clipSpeed = Number(clip.speed) > 0 ? Number(clip.speed) : 1;
     let secondClipData = {
       ...clip,
       id: secondClipId,
@@ -1272,7 +1279,7 @@ export default function Timeline({
       duration: secondDuration,
       // La transición pertenece al corte original, no al nuevo corte creado al dividir
       transition: null,
-      offset: Math.round(((clip.offset || 0) + firstDuration) * 100) / 100
+      offset: Math.round(((clip.offset || 0) + firstDuration * clipSpeed) * 100) / 100
     };
 
     // Si es un subtítulo o clip de texto, dividir sus palabras y su texto visible en las 2 partes

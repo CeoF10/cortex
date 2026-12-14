@@ -13,6 +13,7 @@ const WaveformCanvasChunk = memo(function WaveformCanvasChunk({
   totalWidth,
   duration,
   offset,
+  speed = 1,
   peaks,
   clipId,
   color,
@@ -74,7 +75,7 @@ const WaveformCanvasChunk = memo(function WaveformCanvasChunk({
       let amp;
 
       if (hasRealPeaks) {
-        const timeInAudio = offset + globalX * invTotalWidth * duration;
+        const timeInAudio = offset + globalX * invTotalWidth * duration * speed;
         const sampleIdx = (timeInAudio * 20) | 0;
         amp = sampleIdx >= 0 && sampleIdx < peaks.length ? peaks[sampleIdx] : 0.05;
       } else {
@@ -88,7 +89,7 @@ const WaveformCanvasChunk = memo(function WaveformCanvasChunk({
       ctx.rect(localX, y, barWidth, barH);
     }
     ctx.fill();
-  }, [chunkWidth, chunkHeight, chunkStartX, totalWidth, duration, offset, peaks, clipId, color, muted]);
+  }, [chunkWidth, chunkHeight, chunkStartX, totalWidth, duration, offset, speed, peaks, clipId, color, muted]);
 
   return (
     <canvas
@@ -176,6 +177,7 @@ function AudioWaveformComponent({
           totalWidth={totalWidth}
           duration={clip.duration}
           offset={clip.offset || 0}
+          speed={Number(clip.speed) > 0 ? Number(clip.speed) : 1}
           peaks={realPeaks}
           clipId={clip.id}
           color={color}
@@ -195,7 +197,8 @@ const AudioWaveform = memo(AudioWaveformComponent, (prev, next) => (
   prev.clip?.id === next.clip?.id &&
   prev.clip?.path === next.clip?.path &&
   prev.clip?.duration === next.clip?.duration &&
-  (prev.clip?.offset || 0) === (next.clip?.offset || 0)
+  (prev.clip?.offset || 0) === (next.clip?.offset || 0) &&
+  (prev.clip?.speed || 1) === (next.clip?.speed || 1)
 ));
 
 export default AudioWaveform;

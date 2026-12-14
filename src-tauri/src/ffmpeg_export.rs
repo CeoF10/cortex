@@ -124,6 +124,174 @@ pub struct ExportOptions {
     pub tracks: Option<Vec<ExportTrack>>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscribeClip {
+    pub r#type: Option<String>,
+    pub path: Option<String>,
+    pub start: Option<f64>,
+    pub duration: Option<f64>,
+    pub offset: Option<f64>,
+    pub volume: Option<f64>,
+    pub muted: Option<bool>,
+    pub speed: Option<f64>,
+}
+
+const MAX_TRANSCRIBE_CLIPS: usize = 200;
+
+struct CleanTranscribeClip {
+    path: PathBuf,
+    start: f64,
+    duration: f64,
+    offset: f64,
+    volume: f64,
+    speed: f64,
+}
+
+fn build_transcribe_mix_args(clips: &[CleanTranscribeClip], out_wav: &Path) -> Vec<String> {
+    let mut inputs: Vec<String> = Vec::new();
+    let mut filter_parts: Vec<String> = Vec::new();
+    let mut audio_tags: Vec<String> = Vec::new();
+    let mut max_end: f64 = 0.0;
+
+    for (idx, clip) in clips.iter().enumerate() {
+        let pre_seek = clip.offset > 0.05;
+        if pre_seek {
+            inputs.push("-ss".to_string());
+            inputs.push(format!("{:.3}", clip.offset));
+        }
+        inputs.push("-i".to_string());
+        inputs.push(clip.path.to_string_lossy().to_string());
+
+        let atrim_start = if pre_seek { 0.0 } else { clip.offset };
+        let source_dur = (clip.duration * clip.speed).max(0.05);
+        let mut af = vec![
+            format!("atrim=start={atrim_start:.4}:duration={source_dur:.4}"),
+            "asetpts=PTS-STARTPTS".to_string(),
+        ];
+        let atempo_filters = build_atempo_filters(clip.speed);
+        let has_speed = !atempo_filters.is_empty();
+        af.extend(atempo_filters);
+        if has_speed {
+            af.push(format!("atrim=duration={:.4}", clip.duration));
+            af.push("asetpts=PTS-STARTPTS".to_string());
+        }
+        if (clip.volume - 1.0).abs() > 0.001 {
+            af.push(format!("volume={:.2}", clip.volume));
+        }
+        af.push("aformat=sample_rates=16000:channel_layouts=mono".to_string());
+        let delay_ms = (clip.start * 1000.0).round() as i64;
+        if delay_ms > 0 {
+            af.push(format!("adelay={delay_ms}"));
+        }
+
+        let tag = format!("ta_{idx}");
+        filter_parts.push(format!("[{idx}:a]{}[{tag}]", af.join(",")));
+        audio_tags.push(format!("[{tag}]"));
+        max_end = max_end.max(clip.start + clip.duration);
+    }
+
+    let out_tag = if audio_tags.len() > 1 {
+        let tag = "ta_mix".to_string();
+        filter_parts.push(format!(
+            "{}amix=inputs={}:duration=longest:dropout_transition=0,volume={}[{tag}]",
+            audio_tags.join(""),
+            audio_tags.len(),
+            audio_tags.len()
+        ));
+        tag
+    } else {
+        "ta_0".to_string()
+    };
+
+    let mut args = vec!["-y".to_string(), "-v".to_string(), "error".to_string()];
+    args.extend(inputs);
+    args.extend([
+        "-filter_complex".to_string(),
+        filter_parts.join(";"),
+        "-map".to_string(),
+        format!("[{out_tag}]"),
+        "-vn".to_string(),
+        "-sn".to_string(),
+        "-dn".to_string(),
+        "-acodec".to_string(),
+        "pcm_s16le".to_string(),
+        "-ar".to_string(),
+        "16000".to_string(),
+        "-ac".to_string(),
+        "1".to_string(),
+        "-t".to_string(),
+        format!("{:.4}", max_end.max(0.1)),
+        out_wav.to_string_lossy().to_string(),
+    ]);
+    args
+}
+
+pub fn render_clips_audio_wav(raw_clips: &[TranscribeClip], out_wav: &Path) -> Result<usize, String> {
+    let mut clean: Vec<CleanTranscribeClip> = Vec::new();
+    for raw in raw_clips.iter().take(MAX_TRANSCRIBE_CLIPS) {
+        if raw.muted.unwrap_or(false) {
+            continue;
+        }
+        let volume = finite(raw.volume).unwrap_or(1.0).clamp(0.0, 5.0);
+        if volume <= 0.005 {
+            continue;
+        }
+        let Some(ref p_str) = raw.path else {
+            continue;
+        };
+        let Some(canonical) = resolve_allowed_media_file(p_str) else {
+            continue;
+        };
+        let clip_type = raw.r#type.as_deref().unwrap_or("audio");
+        if clip_type == "video" && !has_audio_stream(&canonical) {
+            continue;
+        }
+        if clip_type != "audio" && clip_type != "video" {
+            continue;
+        }
+        clean.push(CleanTranscribeClip {
+            path: canonical,
+            start: finite(raw.start).unwrap_or(0.0).max(0.0),
+            duration: finite(raw.duration).unwrap_or(0.05).max(0.05),
+            offset: finite(raw.offset).unwrap_or(0.0).max(0.0),
+            volume,
+            speed: finite(raw.speed).unwrap_or(1.0).clamp(0.25, 8.0),
+        });
+    }
+
+    if clean.is_empty() {
+        return Err("La pista seleccionada no contiene clips con audio activo.".to_string());
+    }
+
+    let args = build_transcribe_mix_args(&clean, out_wav);
+    let output = hidden_command("ffmpeg")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "FFmpeg no está instalado o no se encuentra en el PATH del sistema.".to_string()
+            } else {
+                format!("No se pudo ejecutar FFmpeg para mezclar el audio de la pista: {e}")
+            }
+        })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.lines().last().unwrap_or("").trim();
+        return Err(if detail.is_empty() {
+            "No se pudo combinar el audio de la pista seleccionada.".to_string()
+        } else {
+            format!("No se pudo combinar el audio de la pista: {detail}")
+        });
+    }
+
+    Ok(clean.len())
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportResult {
@@ -393,7 +561,7 @@ fn sanitize_clip(c: ExportClip, track_index: usize) -> CleanClip {
         opacity: finite(c.opacity).unwrap_or(1.0).clamp(0.0, 1.0),
         volume: finite(c.volume).unwrap_or(1.0).clamp(0.0, 5.0),
         muted: c.muted.unwrap_or(false),
-        speed: finite(c.speed).unwrap_or(1.0).clamp(0.5, 2.0),
+        speed: finite(c.speed).unwrap_or(1.0).clamp(0.25, 8.0),
         fade_in: finite(c.fade_in).unwrap_or(0.0).max(0.0),
         fade_out: finite(c.fade_out).unwrap_or(0.0).max(0.0),
         anim_in: safe_anim(c.anim_in.as_deref()),
@@ -432,6 +600,86 @@ struct OverlayConfig {
     y_expr: String,
     start: f64,
     end: f64,
+}
+
+fn build_atempo_filters(speed: f64) -> Vec<String> {
+    let mut rem = speed.clamp(0.25, 8.0);
+    let mut filters = Vec::new();
+    if (rem - 1.0).abs() <= 0.001 {
+        return filters;
+    }
+    while rem > 2.0 + 1e-6 {
+        filters.push("atempo=2.0".to_string());
+        rem /= 2.0;
+    }
+    while rem < 0.5 - 1e-6 {
+        filters.push("atempo=0.5".to_string());
+        rem /= 0.5;
+    }
+    if (rem - 1.0).abs() > 0.001 {
+        filters.push(format!("atempo={rem:.6}"));
+    }
+    filters
+}
+
+fn build_video_time_filters(
+    clip_type: &str,
+    trim_start: f64,
+    duration: f64,
+    speed: f64,
+    fps: u32,
+) -> Vec<String> {
+    let safe_speed = speed.clamp(0.25, 8.0);
+    let has_speed = (safe_speed - 1.0).abs() > 0.001;
+    let mut f = Vec::new();
+    if clip_type == "video" {
+        let source_dur = (duration * safe_speed).max(0.05);
+        f.push(format!("trim=start={trim_start:.4}:duration={source_dur:.4}"));
+        if has_speed {
+            f.push(format!("setpts=(PTS-STARTPTS)/{safe_speed:.6}"));
+            f.push(format!("fps={fps}"));
+            f.push(format!("trim=duration={duration:.4}"));
+            f.push("setpts=PTS-STARTPTS".to_string());
+        } else {
+            f.push("setpts=PTS-STARTPTS".to_string());
+            f.push(format!("fps={fps}"));
+        }
+    } else {
+        f.push(format!("trim=duration={duration:.4}"));
+        f.push("setpts=PTS-STARTPTS".to_string());
+        f.push(format!("fps={fps}"));
+    }
+    f
+}
+
+fn build_scale_filters(clip: &CleanClip, eff_scale: f64, width: u32, height: u32) -> Vec<String> {
+    let can_precrop = eff_scale > 1.05
+        && clip.pos_x.abs() < 0.001
+        && clip.pos_y.abs() < 0.001
+        && clip.anim_in == "none"
+        && clip.anim_out == "none"
+        && clip.anim_loop == "none"
+        && clip.vignette.unwrap_or(0.0) <= 0.001;
+
+    if can_precrop {
+        // Recortar la ventana visible antes de escalar evita buffers gigantes en zooms altos (300%–1000%)
+        return vec![
+            format!(
+                "crop=w='max(2,trunc(min(iw,{width}/({eff_scale:.6}*min({width}/iw,{height}/ih)))/2)*2)':h='max(2,trunc(min(ih,{height}/({eff_scale:.6}*min({width}/iw,{height}/ih)))/2)*2)':x='(iw-ow)/2':y='(ih-oh)/2'"
+            ),
+            format!("scale={width}:{height}:force_original_aspect_ratio=decrease"),
+        ];
+    }
+
+    if (eff_scale - 1.0).abs() < 0.0001 {
+        vec![format!("scale={width}:{height}:force_original_aspect_ratio=decrease")]
+    } else {
+        let target_w = ((width as f64 * eff_scale) / 2.0).round().max(1.0) as u32 * 2;
+        let target_h = ((height as f64 * eff_scale) / 2.0).round().max(1.0) as u32 * 2;
+        vec![format!(
+            "scale={target_w}:{target_h}:force_original_aspect_ratio=decrease"
+        )]
+    }
 }
 
 fn build_visual_overlay_config(clip: &CleanClip, width: u32, height: u32, relative: bool) -> OverlayConfig {
@@ -1152,20 +1400,12 @@ where
      -> OverlayConfig {
         let idx = *clip_input_map.get(&clip.id).unwrap_or(&0);
         let cfg = build_visual_overlay_config(clip, width, height, relative);
-        let mut f: Vec<String> = Vec::new();
-
-        if clip.clip_type == "video" {
-            let trim_start = if pre_seeked_ids.contains(&clip.id) {
-                0.0
-            } else {
-                clip.offset
-            };
-            f.push(format!("trim=start={trim_start}:duration={}", clip.duration));
+        let trim_start = if pre_seeked_ids.contains(&clip.id) {
+            0.0
         } else {
-            f.push(format!("trim=duration={}", clip.duration));
-        }
-        f.push("setpts=PTS-STARTPTS".to_string());
-        f.push(format!("fps={fps}"));
+            clip.offset
+        };
+        let mut f = build_video_time_filters(&clip.clip_type, trim_start, clip.duration, clip.speed, fps);
 
         let loop_scale_mult = match clip.anim_loop.as_str() {
             "pan_left" | "pan_right" => 1.14,
@@ -1173,11 +1413,7 @@ where
             _ => 1.0,
         };
         let eff_scale = clip.scale * loop_scale_mult;
-        if clip.clip_type == "video" && (eff_scale - 1.0).abs() < 0.0001 {
-            f.push(format!("scale={width}:{height}:force_original_aspect_ratio=decrease"));
-        } else {
-            f.push(format!("scale='min({width},iw)*{eff_scale:.4}':-1"));
-        }
+        f.extend(build_scale_filters(clip, eff_scale, width, height));
         if matches!(clip.anim_loop.as_str(), "ken_burns_in" | "ken_burns_out") {
             let total_frames = (clip.duration * fps as f64).round().max(1.0) as u32;
             let z_expr = if clip.anim_loop == "ken_burns_in" {
@@ -1230,13 +1466,15 @@ where
                     } else {
                         clip.offset
                     };
-                    let mut f = vec![
-                        format!("trim=start={trim_start}:duration={}", clip.duration),
-                        "setpts=PTS-STARTPTS".to_string(),
-                        format!("fps={fps}"),
-                        format!("scale={width}:{height}:force_original_aspect_ratio=decrease"),
-                        format!("pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"),
-                    ];
+                    let mut f = build_video_time_filters(
+                        &clip.clip_type,
+                        trim_start,
+                        clip.duration,
+                        clip.speed,
+                        fps,
+                    );
+                    f.push(format!("scale={width}:{height}:force_original_aspect_ratio=decrease"));
+                    f.push(format!("pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"));
                     let fp = compute_filter_params(
                         clip.filter_id.as_deref(),
                         clip.filter_intensity,
@@ -1381,10 +1619,18 @@ where
         } else {
             clip.offset
         };
+        let source_dur = (clip.duration * clip.speed).max(0.05);
         let mut af = vec![
-            format!("atrim=start={atrim_start}:duration={}", clip.duration),
+            format!("atrim=start={atrim_start:.4}:duration={source_dur:.4}"),
             "asetpts=PTS-STARTPTS".to_string(),
         ];
+        let atempo_filters = build_atempo_filters(clip.speed);
+        let has_speed = !atempo_filters.is_empty();
+        af.extend(atempo_filters);
+        if has_speed {
+            af.push(format!("atrim=duration={:.4}", clip.duration));
+            af.push("asetpts=PTS-STARTPTS".to_string());
+        }
         if (clip.volume - 1.0).abs() > 0.001 {
             af.push(format!("volume={:.2}", clip.volume));
         }
@@ -1394,9 +1640,6 @@ where
         if clip.fade_out > 0.0 {
             let st = (clip.duration - clip.fade_out).max(0.0);
             af.push(format!("afade=t=out:st={st:.2}:d={}", clip.fade_out));
-        }
-        if (clip.speed - 1.0).abs() > 0.001 {
-            af.push(format!("atempo={}", clip.speed));
         }
         if delay_ms > 0 {
             af.push(format!("adelay={delay_ms}|{delay_ms}"));
@@ -1550,5 +1793,147 @@ where
             "FFmpeg terminó con código {:?}{detail}",
             exit_status.code()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atempo_chain_stays_within_ffmpeg_bounds() {
+        assert!(build_atempo_filters(1.0).is_empty());
+
+        for speed in [0.25, 0.3, 0.5, 0.75, 1.5, 2.0, 2.4, 4.0, 8.0] {
+            let filters = build_atempo_filters(speed);
+            assert!(!filters.is_empty(), "expected atempo filters for speed {speed}");
+            let mut product = 1.0;
+            for f in &filters {
+                let val: f64 = f
+                    .strip_prefix("atempo=")
+                    .expect("atempo prefix")
+                    .parse()
+                    .expect("numeric atempo");
+                assert!(
+                    (0.5 - 1e-6..=2.0 + 1e-6).contains(&val),
+                    "atempo stage out of bounds: {val}"
+                );
+                product *= val;
+            }
+            assert!(
+                (product - speed).abs() < 1e-3,
+                "atempo product {product} != expected {speed}"
+            );
+        }
+    }
+
+    #[test]
+    fn video_time_filters_scale_pts_and_source_duration() {
+        let normal = build_video_time_filters("video", 1.5, 5.0, 1.0, 30);
+        assert_eq!(normal[0], "trim=start=1.5000:duration=5.0000");
+        assert_eq!(normal[1], "setpts=PTS-STARTPTS");
+        assert_eq!(normal[2], "fps=30");
+
+        let fast = build_video_time_filters("video", 0.0, 5.0, 2.4, 30);
+        assert_eq!(fast[0], "trim=start=0.0000:duration=12.0000");
+        assert_eq!(fast[1], "setpts=(PTS-STARTPTS)/2.400000");
+        assert_eq!(fast[2], "fps=30");
+        assert_eq!(fast[3], "trim=duration=5.0000");
+        assert_eq!(fast[4], "setpts=PTS-STARTPTS");
+
+        let image = build_video_time_filters("image", 0.0, 3.0, 2.0, 30);
+        assert_eq!(image[0], "trim=duration=3.0000");
+        assert_eq!(image[1], "setpts=PTS-STARTPTS");
+    }
+
+    #[test]
+    fn scale_filters_support_high_zoom_and_precrop_when_centered() {
+        let mut clip = sanitize_clip(
+            ExportClip {
+                id: "c1".to_string(),
+                r#type: "video".to_string(),
+                path: None,
+                text: None,
+                words: None,
+                start: Some(0.0),
+                duration: Some(5.0),
+                offset: Some(0.0),
+                scale: Some(5.0),
+                pos_x: Some(0.0),
+                pos_y: Some(0.0),
+                opacity: Some(1.0),
+                volume: Some(1.0),
+                muted: Some(false),
+                speed: Some(1.0),
+                fade_in: Some(0.0),
+                fade_out: Some(0.0),
+                anim_in: None,
+                anim_out: None,
+                anim_loop: None,
+                anim_in_duration: None,
+                anim_out_duration: None,
+                position_y: None,
+                font_size: None,
+                font_family: None,
+                color: None,
+                highlight_color: None,
+                bg_color: None,
+                stroke_color: None,
+                stroke_width: None,
+                uppercase: None,
+                karaoke: None,
+                is_subtitle: None,
+                filter_id: None,
+                filter_intensity: None,
+                brightness: None,
+                contrast: None,
+                saturate: None,
+                hue: None,
+                blur: None,
+                vignette: None,
+                transition: None,
+            },
+            0,
+        );
+        let centered = build_scale_filters(&clip, 5.0, 1920, 1080);
+        assert_eq!(centered.len(), 2);
+        assert!(centered[0].starts_with("crop="));
+        assert_eq!(centered[1], "scale=1920:1080:force_original_aspect_ratio=decrease");
+
+        clip.pos_x = 15.0;
+        let panned = build_scale_filters(&clip, 5.0, 1920, 1080);
+        assert_eq!(panned, vec!["scale=9600:5400:force_original_aspect_ratio=decrease"]);
+    }
+
+    #[test]
+    fn transcribe_mix_args_combines_multiple_clips_with_delay_and_speed() {
+        let clips = vec![
+            CleanTranscribeClip {
+                path: PathBuf::from("/tmp/part1.mp3"),
+                start: 0.0,
+                duration: 10.0,
+                offset: 0.0,
+                volume: 1.0,
+                speed: 1.0,
+            },
+            CleanTranscribeClip {
+                path: PathBuf::from("/tmp/part2.mp3"),
+                start: 10.0,
+                duration: 5.0,
+                offset: 2.0,
+                volume: 1.0,
+                speed: 2.0,
+            },
+        ];
+        let args = build_transcribe_mix_args(&clips, Path::new("/tmp/out.wav"));
+        let fc_idx = args.iter().position(|a| a == "-filter_complex").expect("filter_complex");
+        let fc = &args[fc_idx + 1];
+        assert!(fc.contains("[0:a]atrim=start=0.0000:duration=10.0000"));
+        assert!(fc.contains("[1:a]atrim=start=0.0000:duration=10.0000"));
+        assert!(fc.contains("atempo=2.000000"));
+        assert!(fc.contains("adelay=10000"));
+        assert!(fc.contains("amix=inputs=2:duration=longest:dropout_transition=0,volume=2[ta_mix]"));
+        assert!(args.contains(&"-ss".to_string()));
+        assert!(args.contains(&"15.0000".to_string()));
     }
 }
