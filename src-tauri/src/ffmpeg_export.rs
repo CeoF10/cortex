@@ -1376,10 +1376,6 @@ impl InputRegistry {
             self.inputs.push("-threads".to_string());
             self.inputs.push(dec_threads.to_string());
         }
-        if duration >= 30.0 {
-            self.inputs.push("-thread_queue_size".to_string());
-            self.inputs.push("512".to_string());
-        }
         let pre_seek = offset > 0.05;
         if pre_seek {
             self.inputs.push("-ss".to_string());
@@ -2844,7 +2840,10 @@ where
                     stderr_tail.push_str(line);
                     stderr_tail.push('\n');
                     if stderr_tail.len() > 1600 {
-                        let cut = stderr_tail.len() - 1200;
+                        let mut cut = stderr_tail.len() - 1200;
+                        while cut < stderr_tail.len() && !stderr_tail.is_char_boundary(cut) {
+                            cut += 1;
+                        }
                         stderr_tail = stderr_tail[cut..].to_string();
                     }
                 }
@@ -2869,15 +2868,20 @@ where
     if exit_status.success() {
         Ok(())
     } else {
-        let last_line = stderr_tail
+        let mut diag_lines: Vec<&str> = stderr_tail
             .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with("frame=") && !l.starts_with("size="))
             .rev()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("");
-        let detail = if last_line.is_empty() {
+            .take(3)
+            .collect();
+        diag_lines.reverse();
+        let detail = if diag_lines.is_empty() {
             String::new()
         } else {
-            format!(": {last_line}")
+            let joined = diag_lines.join(" | ");
+            let truncated: String = joined.chars().take(360).collect();
+            format!(": {truncated}")
         };
         Err(format!(
             "FFmpeg terminó con código {:?}{detail}",
@@ -3676,8 +3680,12 @@ mod tests {
         );
 
         let fc = graph.filter_parts.join(";");
-        // Sin -loop 1 para imágenes estáticas
+        // Sin -loop 1 para imágenes estáticas ni -thread_queue_size en entradas (inválido en FFmpeg 9+)
         assert!(!graph.inputs.iter().any(|a| a == "-loop"), "unexpected -loop in inputs");
+        assert!(
+            !graph.inputs.iter().any(|a| a == "-thread_queue_size"),
+            "unexpected -thread_queue_size in inputs"
+        );
         // NVDEC activo para H.264 yuv420p
         assert!(graph.inputs.iter().any(|a| a == "-hwaccel"));
         assert!(graph.inputs.iter().any(|a| a == "cuda"));
